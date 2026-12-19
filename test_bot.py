@@ -143,3 +143,75 @@ class ParallelFetchTest(unittest.TestCase):
         bad = {"name": "معطوب", "type": "rss", "url": "https://invalid.invalid/feed"}
         self.assertEqual(fetch_source(bad), [])
         self.assertEqual(fetch_all([bad, dict(bad, name="معطوب2")]), [])
+
+
+import io
+import json as _json
+import os
+from unittest import mock
+
+from bot import TursoSeenDB, open_seen_db
+
+
+class FakeTurso:
+    """محاكاة pipeline API: جدول seen في الذاكرة."""
+    def __init__(self):
+        self.rows = {}
+        self.fail = False
+
+    def __call__(self, req, timeout=None):
+        if self.fail:
+            raise OSError("network down")
+        payload = _json.loads(req.data)
+        stmt = payload["requests"][0]["stmt"]
+        sql, args = stmt["sql"], [a["value"] for a in stmt.get("args", [])]
+        if sql.startswith("CREATE TABLE"):
+            result = {"cols": [], "rows": [], "affected_row_count": 0}
+        elif sql.startswith("INSERT OR IGNORE"):
+            if args[0] in self.rows:
+                result = {"cols": [], "rows": [], "affected_row_count": 0}
+            else:
+                self.rows[args[0]] = args
+                result = {"cols": [], "rows": [], "affected_row_count": 1}
+        elif sql.startswith("SELECT"):
+            result = {"cols": [{"name": "title_norm"}],
+                      "rows": [[{"type": "text", "value": r[1]}]
+                               for r in self.rows.values()],
+                      "affected_row_count": 0}
+        else:
+            raise AssertionError(sql)
+        body = _json.dumps({"results": [
+            {"type": "ok", "response": {"type": "execute", "result": result}},
+            {"type": "ok", "response": {"type": "close"}}]}).encode()
+        return io.BytesIO(body)
+
+
+class TursoTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeTurso()
+        self.db = TursoSeenDB("libsql://test.turso.io", "fake-token",
+                              opener=self.fake)
+
+    def test_claim_then_duplicate_rejected(self):
+        item = make("ارتفاع سعر الدولار في دمشق", "https://example.com/a")
+        self.assertTrue(self.db.claim(item))
+        self.assertFalse(self.db.claim(item))
+
+    def test_similar_title_duplicate(self):
+        self.db.claim(make("المصرف المركزي يحدد سعر صرف الليرة السورية",
+                           "https://example.com/a"))
+        other = make("المصرف المركزي يحدّد سعر صرف الليرة السورية اليوم",
+                     "https://example.com/b")
+        self.assertTrue(self.db.is_duplicate(other))
+
+    def test_fallback_when_env_missing(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertIsInstance(open_seen_db(), SeenDB)
+
+    def test_fallback_when_connection_fails(self):
+        env = {"TURSO_DATABASE_URL": "libsql://x.turso.io",
+               "TURSO_AUTH_TOKEN": "fake"}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch("bot.urllib.request.urlopen",
+                           side_effect=OSError("down")):
+            self.assertIsInstance(open_seen_db(), SeenDB)

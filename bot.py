@@ -182,6 +182,82 @@ class SeenDB:
         self.conn.commit()
 
 
+class TursoSeenDB:
+    """منع تكرار دائم عبر Turso (libSQL) بـ HTTP pipeline API، مكتبة قياسية فقط.
+    الحجز ذرّي: INSERT OR IGNORE قبل الإرسال، فلا يرسل تشغيلان الخبر نفسه."""
+
+    def __init__(self, url: str, token: str, opener=None):
+        host = url.strip()
+        for prefix in ("libsql://", "https://", "http://"):
+            if host.startswith(prefix):
+                host = host[len(prefix):]
+                break
+        self.endpoint = f"https://{host.rstrip('/')}/v2/pipeline"
+        self.token = token
+        self._opener = opener or urllib.request.urlopen
+        self._execute(
+            "CREATE TABLE IF NOT EXISTS seen "
+            "(link_hash TEXT PRIMARY KEY, title_norm TEXT, link TEXT, seen_at TEXT)")
+
+    def _execute(self, sql: str, args: list | None = None) -> dict:
+        stmt = {"sql": sql}
+        if args:
+            stmt["args"] = [{"type": "text", "value": str(a)} for a in args]
+        payload = json.dumps({"requests": [
+            {"type": "execute", "stmt": stmt}, {"type": "close"}]}).encode()
+        req = urllib.request.Request(
+            self.endpoint, data=payload,
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {self.token}"})
+        with self._opener(req, timeout=TIMEOUT) as resp:
+            data = json.loads(resp.read())
+        result = data["results"][0]
+        if result.get("type") == "error":
+            raise RuntimeError(f"Turso: {result.get('error')}")
+        return result["response"]["result"]
+
+    @staticmethod
+    def _rows_affected(result: dict) -> int:
+        return int(result.get("affected_row_count",
+                              result.get("rows_affected", 0)) or 0)
+
+    def is_duplicate(self, item: Item, threshold: float = 0.82) -> bool:
+        result = self._execute(
+            "SELECT title_norm FROM seen ORDER BY seen_at DESC LIMIT 500")
+        title_norm = normalize(item.title)
+        for row in result.get("rows", []):
+            value = row[0].get("value", "") if row and isinstance(row[0], dict) else ""
+            if value and difflib.SequenceMatcher(
+                    None, title_norm, value).ratio() >= threshold:
+                return True
+        return False
+
+    def claim(self, item: Item) -> bool:
+        """حجز ذرّي قبل الإرسال: True إن حجزنا الخبر، False إن كان محجوزًا."""
+        result = self._execute(
+            "INSERT OR IGNORE INTO seen VALUES (?,?,?,?)",
+            [SeenDB._hash(item.link), normalize(item.title), item.link,
+             datetime.now(timezone.utc).isoformat()])
+        return self._rows_affected(result) > 0
+
+    def mark(self, item: Item) -> None:
+        self.claim(item)
+
+
+def open_seen_db(dry_run: bool = False):
+    """Turso إن توفرت البيئة ونجح الاتصال، وإلا SQLite محلي دون تعطيل البوت."""
+    url = os.environ.get("TURSO_DATABASE_URL", "")
+    token = os.environ.get("TURSO_AUTH_TOKEN", "")
+    if url and token and not dry_run:
+        try:
+            db = TursoSeenDB(url, token)
+            log.info("منع التكرار الدائم عبر Turso مفعّل")
+            return db
+        except Exception as exc:  # noqa: BLE001 - رجوع آمن مقصود
+            log.error("فشل الاتصال بـ Turso (%s)، رجوع لـ SQLite محلي", exc)
+    return SeenDB(DB_FILE)
+
+
 def _regex_items(text: str, source: dict) -> list:
     items = []
     for block in re.findall(r"<item[ >](.*?)</item>", text, re.S):
@@ -360,7 +436,7 @@ def run(dry_run: bool, min_score: int, limit_per_source: int,
     if not dry_run and (not token or not chat_id):
         log.error("ضع TELEGRAM_BOT_TOKEN وTELEGRAM_CHAT_ID في البيئة، أو شغّل --dry-run")
         return 2
-    db = SeenDB(DB_FILE)
+    db = open_seen_db(dry_run)
     now = datetime.now(timezone.utc)
     candidates = []
     skipped_dup = skipped_non_econ = skipped_old = 0
@@ -384,7 +460,13 @@ def run(dry_run: bool, min_score: int, limit_per_source: int,
             if not is_fresh(item, now, max_age_minutes):
                 skipped_old += 1
                 continue
-            if db.is_duplicate(item):
+            try:
+                duplicate = db.is_duplicate(item)
+            except Exception as exc:  # noqa: BLE001
+                log.error("فشل فحص التكرار (%s)، رجوع للمحلي", exc)
+                db = SeenDB(DB_FILE)
+                duplicate = db.is_duplicate(item)
+            if duplicate:
                 skipped_dup += 1
                 continue
             candidates.append(item)
@@ -393,9 +475,20 @@ def run(dry_run: bool, min_score: int, limit_per_source: int,
     candidates.sort(key=lambda i: (rank.get(i.priority, 0), i.score), reverse=True)
     sent = 0
     for item in candidates[:max_per_run]:
-        if db.is_duplicate(item):  # تكرار داخل الدورة نفسها بين المصادر
-            skipped_dup += 1
-            continue
+        try:
+            if db.is_duplicate(item):  # تكرار داخل الدورة نفسها بين المصادر
+                skipped_dup += 1
+                continue
+            # حجز ذرّي قبل الإرسال عند Turso؛ المحلي يعلّم بعد الإرسال
+            if isinstance(db, TursoSeenDB) and not db.claim(item):
+                skipped_dup += 1
+                continue
+        except Exception as exc:  # noqa: BLE001 - فشل Turso لا يعطّل البوت
+            log.error("فشل منع التكرار الدائم (%s)، رجوع للمحلي", exc)
+            db = SeenDB(DB_FILE)
+            if db.is_duplicate(item):
+                skipped_dup += 1
+                continue
         message = format_message(item)
         if dry_run:
             print(message)
@@ -403,7 +496,8 @@ def run(dry_run: bool, min_score: int, limit_per_source: int,
             db.mark(item)
             sent += 1
         elif _paced_send(message, token, chat_id, sent):
-            db.mark(item)
+            if not isinstance(db, TursoSeenDB):
+                db.mark(item)
             sent += 1
     log.info("انتهى: أُرسل/طُبع %d، مكرر %d، قديم/بلا تاريخ صالح %d، غير اقتصادي %d",
              sent, skipped_dup, skipped_old, skipped_non_econ)
