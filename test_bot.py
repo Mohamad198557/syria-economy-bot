@@ -301,7 +301,7 @@ class FreshExemptTest(unittest.TestCase):
             title="الصندوق السيادي السوري يطلق مبادرة استثمار جديدة",
             link="https://www.ssf.gov.sy/ar/media-center/x",
             source="الصندوق السيادي السوري", tier=1, official=True,
-            fresh_exempt=True, published="2026-12-13T00:00:00+00:00"))
+            fresh_exempt=True, published="2026-12-17T12:00:00+00:00"))
         self.tmp = tempfile.TemporaryDirectory()
         self.local = SeenDB(Path(self.tmp.name) / "seen.db")
         self.turso = TursoSeenDB("libsql://test.turso.io", "fake-token",
@@ -311,9 +311,17 @@ class FreshExemptTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_exempt_only_with_turso(self):
-        # خبر عمره 6 أيام: يمر مع Turso (منع تكرار دائم) ويُحجب مع المحلي
+        # خبر معفى عمره يومان: يمر مع Turso (منع تكرار دائم) ويُحجب مع المحلي
         self.assertTrue(passes_freshness(self.item, self.turso, self.now, 40))
         self.assertFalse(passes_freshness(self.item, self.local, self.now, 40))
+
+    def test_exempt_archive_blocked_even_with_turso(self):
+        # خبر معفى عمره 6 أيام يتجاوز حد الإعفاء المطلق (3 أيام): يُحجب
+        # حتى مع Turso، وبلا تاريخ صالح يُحجب أيضًا
+        self.item.published = "2026-12-13T12:00:00+00:00"
+        self.assertFalse(passes_freshness(self.item, self.turso, self.now, 40))
+        self.item.published = ""
+        self.assertFalse(passes_freshness(self.item, self.turso, self.now, 40))
 
     def test_non_exempt_old_blocked_even_with_turso(self):
         self.item.fresh_exempt = False

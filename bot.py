@@ -158,12 +158,16 @@ def is_fresh(item: Item, now: datetime, max_age_minutes: int) -> bool:
     return timedelta(minutes=-20) <= age <= timedelta(minutes=max_age_minutes)
 
 
+EXEMPT_MAX_AGE_MINUTES = 4320  # 3 أيام: حد مطلق لإعفاء fresh_exempt
+
+
 def passes_freshness(item: Item, db, now: datetime, max_age_minutes: int) -> bool:
     """fresh_exempt يتجاوز حارس الحداثة فقط إذا منع التكرار الدائم Turso
     مفعّل فعلًا؛ عند الرجوع للمحلي يُطبَّق الحارس حتى لا يتكرر الخبر
-    البطيء الإيقاع كل دورة."""
+    البطيء الإيقاع كل دورة. والإعفاء نفسه محدود بحد عمر مطلق 3 أيام
+    حتى لا تصل دفعة أرشيفية عند أول تشغيل؛ وبلا تاريخ صالح يُحجب."""
     if item.fresh_exempt and isinstance(db, TursoSeenDB):
-        return True
+        return is_fresh(item, now, EXEMPT_MAX_AGE_MINUTES)
     return is_fresh(item, now, max_age_minutes)
 
 
