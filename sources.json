@@ -1,1 +1,334 @@
-{"checked_at":"2026-12-19","note":"المصادر المفعلة اختُبر جلبها فعليًا في تاريخ الفحص. المعطلة موثقة بسببها في SOURCES.md.","sources":[{"enabled":true,"name":"سانا — وكالة الأنباء السورية","tier":1,"url":"https://sana.sy/feed/"},{"enabled":true,"name":"صحيفة الوطن السورية","tier":1,"url":"https://alwatan.sy/feed/"},{"enabled":true,"name":"عنب بلدي","tier":1,"url":"https://www.enabbaladi.net/feed/"},{"enabled":true,"name":"Syria Direct","tier":1,"url":"https://syriadirect.org/feed/"},{"enabled":true,"name":"سكاي نيوز عربية — اقتصاد","tier":2,"url":"https://www.skynewsarabia.com/rss/business.xml"},{"enabled":true,"name":"الجزيرة نت","tier":2,"url":"https://www.aljazeera.net/aljazeerarss/"},{"enabled":true,"name":"روسيا اليوم عربي","tier":2,"url":"https://arabic.rt.com/rss/"},{"enabled":true,"name":"BBC عربي","tier":2,"url":"https://feeds.bbci.co.uk/arabic/rss.xml"},{"enabled":false,"name":"CNBC عربية","note":"لا خلاصة RSS ظاهرة في الفحص؛ /rss و/feed أعادا صفحة HTML، وخريطة الموقع قديمة بلا مقالات. يحتاج متابعة يدوية أو قناة تيليغرام رسمية إن وجدت.","tier":2,"url":""},{"enabled":false,"name":"فرانس 24 عربي","note":"رفض الاتصال 403 في الفحص من هذه البيئة.","tier":2,"url":"https://www.france24.com/ar/rss"},{"enabled":false,"name":"العربية","note":"403 في الفحص.","tier":2,"url":"https://www.alarabiya.net/rss.xml"},{"enabled":false,"name":"اقتصاد الشرق","note":"403 في الفحص.","tier":2,"url":"https://www.asharqbusiness.com/rss"},{"enabled":false,"name":"أورينت نت","note":"403 في الفحص.","tier":1,"url":"https://orient-news.net/ar/rss"},{"enabled":false,"name":"DW عربي اقتصاد","note":"404 في الفحص؛ رابط الكود القديم لم يعد صالحًا.","tier":2,"url":"https://www.dw.com/ar/rss-eco"},{"enabled":false,"name":"رويترز","note":"404 في الفحص؛ لا RSS عام معروف حاليًا.","tier":2,"url":"https://www.reuters.com/arc/outboundfeeds/rss/?outputType=xml"}]}
+{
+ "checked_at": "2026-12-19",
+ "note": "المصادر المفعلة اختُبر جلبها فعليًا في تاريخ الفحص (RSS أو معاينة تيليغرام t.me/s). الجهات الرسمية official=true: صلة اقتصادية بطبيعتها مع فلترة بروتوكولية خفيفة. التفاصيل في SOURCES.md وSOURCES-MINISTRIES.md.",
+ "sources": [
+  {
+   "enabled": true,
+   "name": "سانا — وكالة الأنباء السورية",
+   "tier": 1,
+   "url": "https://sana.sy/feed/",
+   "type": "rss"
+  },
+  {
+   "enabled": true,
+   "name": "صحيفة الوطن السورية",
+   "tier": 1,
+   "url": "https://alwatan.sy/feed/",
+   "type": "rss"
+  },
+  {
+   "enabled": true,
+   "name": "عنب بلدي",
+   "tier": 1,
+   "url": "https://www.enabbaladi.net/feed/",
+   "type": "rss"
+  },
+  {
+   "enabled": true,
+   "name": "Syria Direct",
+   "tier": 1,
+   "url": "https://syriadirect.org/feed/",
+   "type": "rss"
+  },
+  {
+   "enabled": true,
+   "name": "سكاي نيوز عربية — اقتصاد",
+   "tier": 2,
+   "url": "https://www.skynewsarabia.com/rss/business.xml",
+   "type": "rss"
+  },
+  {
+   "enabled": true,
+   "name": "الجزيرة نت",
+   "tier": 2,
+   "url": "https://www.aljazeera.net/aljazeerarss/",
+   "type": "rss"
+  },
+  {
+   "enabled": true,
+   "name": "روسيا اليوم عربي",
+   "tier": 2,
+   "url": "https://arabic.rt.com/rss/",
+   "type": "rss"
+  },
+  {
+   "enabled": true,
+   "name": "BBC عربي",
+   "tier": 2,
+   "url": "https://feeds.bbci.co.uk/arabic/rss.xml",
+   "type": "rss"
+  },
+  {
+   "enabled": true,
+   "name": "CNBC عربية",
+   "note": "لا RSS؛ يُرصد عبر قناة تيليغرام الرسمية @cnbcarabiatv (مختبرة 2026-12-19).",
+   "tier": 2,
+   "url": "https://t.me/s/cnbcarabiatv",
+   "type": "telegram"
+  },
+  {
+   "enabled": false,
+   "name": "فرانس 24 عربي",
+   "note": "رفض الاتصال 403 في الفحص من هذه البيئة.",
+   "tier": 2,
+   "url": "https://www.france24.com/ar/rss",
+   "type": "rss"
+  },
+  {
+   "enabled": false,
+   "name": "العربية",
+   "note": "403 في الفحص.",
+   "tier": 2,
+   "url": "https://www.alarabiya.net/rss.xml",
+   "type": "rss"
+  },
+  {
+   "enabled": false,
+   "name": "اقتصاد الشرق",
+   "note": "403 في الفحص.",
+   "tier": 2,
+   "url": "https://www.asharqbusiness.com/rss",
+   "type": "rss"
+  },
+  {
+   "enabled": false,
+   "name": "أورينت نت",
+   "note": "403 في الفحص.",
+   "tier": 1,
+   "url": "https://orient-news.net/ar/rss",
+   "type": "rss"
+  },
+  {
+   "enabled": false,
+   "name": "DW عربي اقتصاد",
+   "note": "404 في الفحص؛ رابط الكود القديم لم يعد صالحًا.",
+   "tier": 2,
+   "url": "https://www.dw.com/ar/rss-eco",
+   "type": "rss"
+  },
+  {
+   "enabled": false,
+   "name": "رويترز",
+   "note": "404 في الفحص؛ لا RSS عام معروف حاليًا.",
+   "tier": 2,
+   "url": "https://www.reuters.com/arc/outboundfeeds/rss/?outputType=xml",
+   "type": "rss"
+  },
+  {
+   "name": "وزارة الاقتصاد والتجارة الخارجية",
+   "url": "https://t.me/s/SyMOEAI",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyMOEAI مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "وزارة المالية",
+   "url": "https://t.me/s/SyrMOfF",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyrMOfF مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "مصرف سورية المركزي",
+   "url": "https://t.me/s/SyCBOS",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyCBOS مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "هيئة الاستثمار السورية",
+   "url": "https://t.me/s/SyrianlAgov",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyrianlAgov مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "الهيئة العامة للمنافذ والجمارك",
+   "url": "https://t.me/s/SyrGABC",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyrGABC مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "وزارة الصناعة والتجارة الداخلية وحماية المستهلك",
+   "url": "https://t.me/s/SyMOIITACP",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyMOIITACP مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "مديرية حماية المستهلك",
+   "url": "https://t.me/s/MOEAFT",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @MOEAFT مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "وزارة الطاقة",
+   "url": "https://t.me/s/SyrMOfE",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyrMOfE مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "الشركة السورية للبترول SPC",
+   "url": "https://t.me/s/spc_syr",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @spc_syr مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "الشركة السورية للكهرباء SEC",
+   "url": "https://t.me/s/SecSyria",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SecSyria مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "وزارة الزراعة",
+   "url": "https://t.me/s/SyrMOfA",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyrMOfA مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "وزارة النقل",
+   "url": "https://t.me/s/SyrSMOT",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyrSMOT مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "الهيئة العامة للطيران المدني",
+   "url": "https://t.me/s/SyrGACA",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyrGACA مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "وزارة الأشغال العامة والإسكان",
+   "url": "https://t.me/s/MOPWAH",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @MOPWAH مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "وزارة الاتصالات وتقانة المعلومات",
+   "url": "https://t.me/s/SyMOCAIT",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyMOCAIT مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "الشركة السورية للاتصالات",
+   "url": "https://t.me/s/syriantelecom25",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @syriantelecom25 مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "وزارة السياحة",
+   "url": "https://t.me/s/SySMOfT",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SySMOfT مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "وزارة الإدارة المحلية والبيئة — تيليغرام",
+   "url": "https://t.me/s/SyMOLAAE",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyMOLAAE مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "هيئة التخطيط والإحصاء",
+   "url": "https://t.me/s/syrpansa",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @syrpansa مختبرة عبر المعاينة العامة 2026-12-19؛ لا RSS للجهة."
+  },
+  {
+   "name": "سوق دمشق للأوراق المالية — أخبار",
+   "url": "https://dse.sy/rss/news/ar",
+   "type": "rss",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "RSS رسمي مختبر 2026-12-19 (28 عنصرًا)."
+  },
+  {
+   "name": "سوق دمشق للأوراق المالية — نشرات يومية",
+   "url": "https://dse.sy/rss/daily_reports/ar",
+   "type": "rss",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "RSS رسمي مختبر 2026-12-19 (18 عنصرًا). خلاصتا الإفصاحات والصفقات أرشيف ضخم فلم تُعتمدا."
+  },
+  {
+   "name": "وزارة الإدارة المحلية والبيئة — أخبار",
+   "url": "https://molae.gov.sy/news/feed/",
+   "type": "rss",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "خلاصة قسم الأخبار مختبرة 2026-12-19 (10 عناصر)؛ الخلاصة الرئيسية فارغة."
+  },
+  {
+   "name": "بزنس2بزنس",
+   "url": "https://b2b-sy.com/feed/",
+   "type": "rss",
+   "tier": 1,
+   "official": false,
+   "enabled": true,
+   "note": "اقتصادي سوري متخصص، RSS مختبر 2026-12-19."
+  },
+  {
+   "name": "الإخبارية السورية — اقتصاد",
+   "url": "https://alikhbariah.com/category/اقتصاد/feed/",
+   "type": "rss",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قسم اقتصاد رسمي، RSS مختبر 2026-12-19."
+  }
+ ]
+}

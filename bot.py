@@ -15,11 +15,15 @@ import os
 import re
 import sqlite3
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -45,6 +49,10 @@ RULES = [
     ("عقوبات واقتصاد عام", 2, ["العقوبات", "الاقتصاد", "اقتصادي", "sanctions", "economy", "economic"]),
 ]
 BREAKING = ["عاجل", "breaking", "urgent"]
+# منشورات بروتوكولية صرفة من الجهات الرسمية تُستبعد رغم صلتها المؤسسية
+PROTOCOL = ["تهنئة", "نهنئ", "يتقدم بأحر", "بأسمى آيات", "تعزية", "نعي", "ينعي",
+            "ببالغ الحزن", "عيد ميلاد", "بمناسبة عيد", "ذكرى تأسيس", "حفل تكريم",
+            "تكريم المتفوقين", "زيارة مجاملة", "وداع رسمي", "استقبال رسمي"]
 SYRIA_TERMS = ["سوريا", "سوري", "دمشق", "حلب", "الليرة"]
 
 
@@ -59,6 +67,7 @@ class Item:
     score: int = 0
     reasons: list = field(default_factory=list)
     priority: str = "عادي"
+    official: bool = False
 
 
 def normalize(text: str) -> str:
@@ -84,6 +93,9 @@ def classify(item: Item) -> Item:
     if score > 0 and item.tier == 1:
         score += 1
         reasons.append("مصدر محلي")
+    if item.official:
+        score += 5
+        reasons.append("جهة رسمية ذات صلة اقتصادية")
     breaking = any(b in hay for b in BREAKING)
     item.score, item.reasons = score, reasons
     item.priority = "عاجل" if breaking and score >= 4 else ("عالية" if score >= 7 else "عادي")
@@ -92,6 +104,49 @@ def classify(item: Item) -> Item:
 
 def is_economic(item: Item, min_score: int = 3) -> bool:
     return item.score >= min_score and bool(item.reasons)
+
+
+def is_protocol_only(item: Item) -> bool:
+    """تهنئة/تعزية/مناسبة بروتوكولية صرفة: تُستبعد إلا إذا حملت مضمونًا
+    اقتصاديًا قويًا بذاته (درجة القواعد وحدها مرتفعة)."""
+    hay = normalize(item.title + " " + item.summary)
+    if not any(normalize(t) in hay for t in PROTOCOL):
+        return False
+    rule_score = item.score - (5 if item.official else 0)
+    return rule_score < 7
+
+
+def parse_published(raw: str):
+    """يفك تاريخ النشر بصيغ RSS (RFC 822) أو ISO، ويعيد datetime واعيًا بالمنطقة أو None."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        dt = None
+    if dt is None:
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def is_fresh(item: Item, now: datetime, max_age_minutes: int) -> bool:
+    """حارس ضد التكرار حين لا تستمر قاعدة seen بين تشغيلات Actions:
+    لا يُرسل إلا خبر نُشر ضمن نافذة أطول قليلًا من فاصل الجدولة (30 دقيقة).
+    max_age_minutes=0 يعطّل الحارس. تاريخ غير قابل للفك أو مستقبلي بعيد يُرفض
+    حتى لا يتحول مصدر معطوب التاريخ إلى إغراق متكرر كل دورة."""
+    if max_age_minutes <= 0:
+        return True
+    published = parse_published(item.published)
+    if published is None:
+        return False
+    age = now - published
+    return timedelta(minutes=-20) <= age <= timedelta(minutes=max_age_minutes)
 
 
 class SeenDB:
@@ -136,14 +191,14 @@ def _regex_items(text: str, source: dict) -> list:
         title, link = grab("title"), grab("link")
         if title and link:
             items.append(Item(title=title, link=link, source=source["name"],
-                              tier=source.get("tier", 3), summary=grab("description"),
+                              tier=source.get("tier", 3), summary=grab("description"), official=source.get("official", False),
                               published=grab("pubDate")))
     log.info("%s: %d خبرًا (احتياطي)", source["name"], len(items))
     return items
 
 
 def fetch_feed(source: dict) -> list:
-    req = urllib.request.Request(source["url"], headers={"User-Agent": USER_AGENT})
+    req = urllib.request.Request(urllib.parse.quote(source["url"], safe=":/?&=%"), headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
             data = resp.read()
@@ -170,10 +225,78 @@ def fetch_feed(source: dict) -> list:
         title, link = text("title"), text("link")
         if title and link:
             items.append(Item(title=title, link=link, source=source["name"],
-                              tier=source.get("tier", 3), summary=text("description"),
+                              tier=source.get("tier", 3), summary=text("description"), official=source.get("official", False),
                               published=text("pubDate")))
     log.info("%s: %d خبرًا", source["name"], len(items))
     return items
+
+
+
+def parse_telegram_preview(html_text: str, source: dict) -> list:
+    """يحلّل صفحة معاينة قناة تيليغرام العامة t.me/s/<channel>.
+    كل رسالة: data-post للرابط والمعرّف، نص الرسالة، وdatetime للنشر."""
+    items = []
+    blocks = re.split(r'(?=data-post=")', html_text)
+    for block in blocks:
+        m_post = re.search(r'data-post="([^"]+)"', block)
+        if not m_post:
+            continue
+        m_text = re.search(
+            r'tgme_widget_message_text[^>]*>(.*?)</div>', block, re.S)
+        if not m_text:
+            continue
+        raw = re.sub(r"<br\s*/?>", "\n", m_text.group(1))
+        text = html.unescape(re.sub(r"<[^>]+>", " ", raw))
+        text = re.sub(r"[ \t]+", " ", text).strip()
+        if not text:
+            continue
+        m_time = re.search(r'datetime="([^"]+)"', block)
+        title = text.split("\n")[0].strip()
+        if len(title) > 160:
+            title = title[:157].rstrip() + "…"
+        items.append(Item(
+            title=title, link=f"https://t.me/{m_post.group(1)}",
+            source=source["name"], tier=source.get("tier", 3),
+            summary=text, published=m_time.group(1) if m_time else "",
+            official=source.get("official", False)))
+    return items
+
+
+def fetch_telegram(source: dict) -> list:
+    req = urllib.request.Request(urllib.parse.quote(source["url"], safe=":/?&=%"), headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            data = resp.read().decode("utf-8", "ignore")
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        log.error("فشل جلب %s (%s): %s", source["name"], source["url"], exc)
+        return []
+    items = parse_telegram_preview(data, source)
+    log.info("%s: %d منشورًا (تيليغرام)", source["name"], len(items))
+    return items
+
+
+def fetch_source(source: dict) -> list:
+    """عزل فشل كل مصدر: أي استثناء يعيد قائمة فارغة ولا يوقف الباقي."""
+    try:
+        if source.get("type") == "telegram":
+            return fetch_telegram(source)
+        return fetch_feed(source)
+    except Exception as exc:  # noqa: BLE001 - عزل مقصود لكل مصدر
+        log.error("خطأ غير متوقع في مصدر %s: %s", source.get("name"), exc)
+        return []
+
+
+def fetch_all(sources: list, max_workers: int = 10) -> list:
+    """جلب متوازٍ لكل المصادر مع مهلة لكل مصدر عبر مهلة الشبكة نفسها."""
+    results = []
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = {pool.submit(fetch_source, s): s for s in sources}
+        for future in as_completed(futures):
+            try:
+                results.extend(future.result(timeout=TIMEOUT + 5))
+            except Exception as exc:  # noqa: BLE001
+                log.error("مهلة/خطأ مصدر %s: %s", futures[future].get("name"), exc)
+    return results
 
 
 def format_message(item: Item) -> str:
@@ -209,38 +332,81 @@ def send_telegram(text: str, token: str, chat_id: str) -> bool:
         return False
 
 
+SEND_INTERVAL_SECONDS = 3.0
+_last_send_at = 0.0
+
+
+def _paced_send(text: str, token: str, chat_id: str, already_sent: int) -> bool:
+    """إيقاع آمن: رسالة كل 3 ثوانٍ كحد أدنى احترامًا لحدود تيليغرام."""
+    global _last_send_at
+    if already_sent > 0:
+        wait = SEND_INTERVAL_SECONDS - (time.monotonic() - _last_send_at)
+        if wait > 0:
+            time.sleep(wait)
+    ok = send_telegram(text, token, chat_id)
+    _last_send_at = time.monotonic()
+    return ok
+
+
 def load_sources() -> list:
     data = json.loads(SOURCES_FILE.read_text(encoding="utf-8"))
     return [s for s in data["sources"] if s.get("enabled", True)]
 
 
-def run(dry_run: bool, min_score: int, limit_per_source: int) -> int:
+def run(dry_run: bool, min_score: int, limit_per_source: int,
+        max_age_minutes: int = 40, max_per_run: int = 15) -> int:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
     if not dry_run and (not token or not chat_id):
         log.error("ضع TELEGRAM_BOT_TOKEN وTELEGRAM_CHAT_ID في البيئة، أو شغّل --dry-run")
         return 2
     db = SeenDB(DB_FILE)
-    sent = skipped_dup = skipped_non_econ = 0
-    for source in load_sources():
-        for item in fetch_feed(source)[:limit_per_source]:
+    now = datetime.now(timezone.utc)
+    candidates = []
+    skipped_dup = skipped_non_econ = skipped_old = 0
+    fetched = fetch_all(load_sources())
+    # حد لكل مصدر بعد الجلب المتوازي
+    per_source = {}
+    limited = []
+    for item in fetched:
+        per_source[item.source] = per_source.get(item.source, 0) + 1
+        if per_source[item.source] <= limit_per_source:
+            limited.append(item)
+    for item in limited:
+        if True:
             classify(item)
+            if is_protocol_only(item):
+                skipped_non_econ += 1
+                continue
             if not is_economic(item, min_score):
                 skipped_non_econ += 1
+                continue
+            if not is_fresh(item, now, max_age_minutes):
+                skipped_old += 1
                 continue
             if db.is_duplicate(item):
                 skipped_dup += 1
                 continue
-            message = format_message(item)
-            if dry_run:
-                print(message)
-                print("-" * 60)
-                db.mark(item)
-                sent += 1
-            elif send_telegram(message, token, chat_id):
-                db.mark(item)
-                sent += 1
-    log.info("انتهى: أُرسل/طُبع %d، مكرر %d، غير اقتصادي %d", sent, skipped_dup, skipped_non_econ)
+            candidates.append(item)
+    # الأعلى أولوية ودرجة أولًا، وسقف لكل دورة حتى لا تُغرق القناة دفعة واحدة
+    rank = {"عاجل": 2, "عالية": 1, "عادي": 0}
+    candidates.sort(key=lambda i: (rank.get(i.priority, 0), i.score), reverse=True)
+    sent = 0
+    for item in candidates[:max_per_run]:
+        if db.is_duplicate(item):  # تكرار داخل الدورة نفسها بين المصادر
+            skipped_dup += 1
+            continue
+        message = format_message(item)
+        if dry_run:
+            print(message)
+            print("-" * 60)
+            db.mark(item)
+            sent += 1
+        elif _paced_send(message, token, chat_id, sent):
+            db.mark(item)
+            sent += 1
+    log.info("انتهى: أُرسل/طُبع %d، مكرر %d، قديم/بلا تاريخ صالح %d، غير اقتصادي %d",
+             sent, skipped_dup, skipped_old, skipped_non_econ)
     return 0
 
 
@@ -249,8 +415,13 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="اطبع الرسائل بدل إرسالها")
     parser.add_argument("--min-score", type=int, default=3)
     parser.add_argument("--limit-per-source", type=int, default=20)
+    parser.add_argument("--max-age-minutes", type=int,
+                        default=int(os.environ.get("MAX_AGE_MINUTES", "40")),
+                        help="لا ترسل خبرًا أقدم من هذا (0 لتعطيل حارس الحداثة)")
+    parser.add_argument("--max-per-run", type=int, default=15)
     args = parser.parse_args()
-    return run(args.dry_run, args.min_score, args.limit_per_source)
+    return run(args.dry_run, args.min_score, args.limit_per_source,
+               args.max_age_minutes, args.max_per_run)
 
 
 if __name__ == "__main__":
