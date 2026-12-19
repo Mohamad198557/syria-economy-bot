@@ -215,3 +215,106 @@ class TursoTest(unittest.TestCase):
                 mock.patch("bot.urllib.request.urlopen",
                            side_effect=OSError("down")):
             self.assertIsInstance(open_seen_db(), SeenDB)
+
+
+from bot import parse_ssf_html, passes_freshness
+
+
+class RequireEconomicTest(unittest.TestCase):
+    def presidency(self, title, summary=""):
+        return classify(Item(
+            title=title, link="https://t.me/SyPresidency/1",
+            source="رئاسة الجمهورية العربية السورية", tier=1,
+            summary=summary, official=True, require_economic=True))
+
+    def test_purely_political_presidency_rejected(self):
+        item = self.presidency(
+            "استقبل السيد الرئيس أحمد الشرع اليوم في قصر الشعب بدمشق "
+            "وزيرة الخارجية والشؤون الأوروبية")
+        self.assertEqual(item.score, 0)
+        self.assertFalse(is_economic(item))
+
+    def test_economic_presidency_passes(self):
+        item = self.presidency(
+            "ترأس السيد الرئيس اجتماع المجلس الأعلى للتنمية الاقتصادية "
+            "لمناقشة الاستثمار والطاقة والصناعة")
+        self.assertTrue(is_economic(item))
+        self.assertIn("جهة رسمية ذات صلة اقتصادية", item.reasons)
+
+    def test_tender_announcement_passes(self):
+        item = classify(Item(
+            title="#إعلان_مناقصة_داخلية_بالسرعة_الكلية",
+            link="https://t.me/SyrianGASP/1",
+            source="المؤسسة العامة للإمداد والتوريد", tier=1,
+            summary="تعلن المؤسسة عن تلقي عروض من الشركات والموردين",
+            official=True, require_economic=True))
+        self.assertTrue(is_economic(item))
+
+    def test_official_without_flag_keeps_bonus(self):
+        item = classify(Item(
+            title="بيان صادر عن الوزارة", link="https://t.me/x/2",
+            source="وزارة", tier=1, official=True))
+        self.assertTrue(is_economic(item))
+
+
+SSF_HTML = """
+<section><a class="mc-feature" href="/ar/media-center/jahez-27-youth-employment">
+ <div><p class="meta"><time datetime="2026-12-13">13 كانون الأول 2026</time></p>
+ <h2>الصندوق السيادي السوري يطلق «جاهز 27» لتعزيز جاهزية الشباب لسوق العمل</h2>
+ <p class="lead">أطلق الصندوق مبادرة جاهز 27 بالتعاون مع مؤسسة سند.</p></div></a>
+<div class="mc-grid">
+ <a class="mc-card" href="/ar/media-center/daraya-national-hospital-rehabilitation">
+  <p class="meta"><span class="cat">اتفاقيات</span>
+  <time datetime="2026-12-06">6 كانون الأول 2026</time></p>
+  <h3>الصندوق السيادي السوري يباشر أعمال تطوير وتأهيل مستشفى داريا الوطني</h3>
+  <p>باشر الصندوق عبر قطاعه الطبي أعمال التأهيل.</p></a>
+ <a class="mc-card" href="/ar/media-center/daraya-national-hospital-rehabilitation">
+  <h3>تكرار يجب أن يُحذف</h3></a>
+ <a href="/ar/media-center">المركز الإعلامي</a>
+</div></section>
+"""
+
+
+class SsfParseTest(unittest.TestCase):
+    src = {"name": "الصندوق السيادي السوري", "tier": 1, "official": True,
+           "type": "html_ssf", "fresh_exempt": True,
+           "url": "https://www.ssf.gov.sy/ar/media-center"}
+
+    def test_parse_cards(self):
+        items = parse_ssf_html(SSF_HTML, self.src)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(
+            items[0].link,
+            "https://www.ssf.gov.sy/ar/media-center/jahez-27-youth-employment")
+        self.assertEqual(items[0].published, "2026-12-13T00:00:00+00:00")
+        self.assertIn("جاهز 27", items[0].title)
+        self.assertIn("مؤسسة سند", items[0].summary)
+        self.assertTrue(items[0].official)
+        self.assertTrue(items[0].fresh_exempt)
+        self.assertEqual(items[1].published, "2026-12-06T00:00:00+00:00")
+
+
+class FreshExemptTest(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+        self.item = classify(Item(
+            title="الصندوق السيادي السوري يطلق مبادرة استثمار جديدة",
+            link="https://www.ssf.gov.sy/ar/media-center/x",
+            source="الصندوق السيادي السوري", tier=1, official=True,
+            fresh_exempt=True, published="2026-12-13T00:00:00+00:00"))
+        self.tmp = tempfile.TemporaryDirectory()
+        self.local = SeenDB(Path(self.tmp.name) / "seen.db")
+        self.turso = TursoSeenDB("libsql://test.turso.io", "fake-token",
+                                 opener=FakeTurso())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_exempt_only_with_turso(self):
+        # خبر عمره 6 أيام: يمر مع Turso (منع تكرار دائم) ويُحجب مع المحلي
+        self.assertTrue(passes_freshness(self.item, self.turso, self.now, 40))
+        self.assertFalse(passes_freshness(self.item, self.local, self.now, 40))
+
+    def test_non_exempt_old_blocked_even_with_turso(self):
+        self.item.fresh_exempt = False
+        self.assertFalse(passes_freshness(self.item, self.turso, self.now, 40))

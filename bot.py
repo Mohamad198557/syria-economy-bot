@@ -41,7 +41,7 @@ RULES = [
     ("طاقة", 3, ["النفط", "الغاز", "الكهرباء", "المحروقات", "الوقود", "oil", "gas prices", "energy"]),
     ("أسعار ومعيشة", 3, ["الأسعار", "التضخم", "الغلاء", "الخبز", "الرواتب", "الأجور", "المعاشات", "inflation", "prices rise"]),
     ("مصارف وتمويل", 3, ["المصرف المركزي", "البنك المركزي", "المصارف", "البنوك", "القروض", "الفائدة", "central bank", "interest rate"]),
-    ("تجارة واستثمار", 2, ["الاستثمار", "المستثمرين", "الصادرات", "الواردات", "الجمارك", "المنافذ", "التجارة", "investment", "exports", "trade"]),
+    ("تجارة واستثمار", 2, ["الاستثمار", "المستثمرين", "الصادرات", "الواردات", "الجمارك", "المنافذ", "التجارة", "المناقصات", "مناقصة", "طلب عروض", "investment", "exports", "trade"]),
     ("موازنة وضرائب", 3, ["الموازنة", "الضرائب", "الرسوم", "المالية العامة", "budget", "tax"]),
     ("أسواق", 2, ["البورصة", "الأسهم", "سوق دمشق", "الذهب", "stocks", "gold prices", "markets"]),
     ("زراعة وصناعة", 2, ["القمح", "القطن", "المصانع", "الصناعة", "الزراعة", "المزارعين"]),
@@ -68,12 +68,18 @@ class Item:
     reasons: list = field(default_factory=list)
     priority: str = "عادي"
     official: bool = False
+    # مصدر رسمي أغلب محتواه غير اقتصادي (الرئاسة، الإمداد والتوريد):
+    # لا مكافأة جهة رسمية إلا بمضمون اقتصادي فعلي من القواعد
+    require_economic: bool = False
+    # مصدر بطيء الإيقاع بتاريخ يومي (الصندوق السيادي): يتجاوز حارس
+    # الحداثة فقط حين منع التكرار الدائم Turso مفعّل فعلًا
+    fresh_exempt: bool = False
 
 
 def normalize(text: str) -> str:
     text = html.unescape(text or "")
     text = re.sub(r"<[^>]+>", " ", text)
-    text = text.replace("ـ", "")
+    text = text.replace("ـ", "").replace("_", " ")  # هاشتاغات بشرطات سفلية
     text = re.sub(r"[\u064b-\u0652]", "", text)  # تشكيل
     text = re.sub(r"[إأآ]", "ا", text).replace("ة", "ه").replace("ى", "ي")
     return re.sub(r"\s+", " ", text).strip().lower()
@@ -93,7 +99,9 @@ def classify(item: Item) -> Item:
     if score > 0 and item.tier == 1:
         score += 1
         reasons.append("مصدر محلي")
-    if item.official:
+    # مكافآتا سوريا والمصدر المحلي لا تُمنحان إلا إذا درجة القواعد >0،
+    # لذا score>0 هنا تعني مضمونًا اقتصاديًا فعليًا
+    if item.official and (score > 0 or not item.require_economic):
         score += 5
         reasons.append("جهة رسمية ذات صلة اقتصادية")
     breaking = any(b in hay for b in BREAKING)
@@ -112,7 +120,8 @@ def is_protocol_only(item: Item) -> bool:
     hay = normalize(item.title + " " + item.summary)
     if not any(normalize(t) in hay for t in PROTOCOL):
         return False
-    rule_score = item.score - (5 if item.official else 0)
+    bonus = 5 if "جهة رسمية ذات صلة اقتصادية" in item.reasons else 0
+    rule_score = item.score - bonus
     return rule_score < 7
 
 
@@ -147,6 +156,15 @@ def is_fresh(item: Item, now: datetime, max_age_minutes: int) -> bool:
         return False
     age = now - published
     return timedelta(minutes=-20) <= age <= timedelta(minutes=max_age_minutes)
+
+
+def passes_freshness(item: Item, db, now: datetime, max_age_minutes: int) -> bool:
+    """fresh_exempt يتجاوز حارس الحداثة فقط إذا منع التكرار الدائم Turso
+    مفعّل فعلًا؛ عند الرجوع للمحلي يُطبَّق الحارس حتى لا يتكرر الخبر
+    البطيء الإيقاع كل دورة."""
+    if item.fresh_exempt and isinstance(db, TursoSeenDB):
+        return True
+    return is_fresh(item, now, max_age_minutes)
 
 
 class SeenDB:
@@ -268,6 +286,8 @@ def _regex_items(text: str, source: dict) -> list:
         if title and link:
             items.append(Item(title=title, link=link, source=source["name"],
                               tier=source.get("tier", 3), summary=grab("description"), official=source.get("official", False),
+                              require_economic=source.get("require_economic", False),
+                              fresh_exempt=source.get("fresh_exempt", False),
                               published=grab("pubDate")))
     log.info("%s: %d خبرًا (احتياطي)", source["name"], len(items))
     return items
@@ -302,6 +322,8 @@ def fetch_feed(source: dict) -> list:
         if title and link:
             items.append(Item(title=title, link=link, source=source["name"],
                               tier=source.get("tier", 3), summary=text("description"), official=source.get("official", False),
+                              require_economic=source.get("require_economic", False),
+                              fresh_exempt=source.get("fresh_exempt", False),
                               published=text("pubDate")))
     log.info("%s: %d خبرًا", source["name"], len(items))
     return items
@@ -334,7 +356,9 @@ def parse_telegram_preview(html_text: str, source: dict) -> list:
             title=title, link=f"https://t.me/{m_post.group(1)}",
             source=source["name"], tier=source.get("tier", 3),
             summary=text, published=m_time.group(1) if m_time else "",
-            official=source.get("official", False)))
+            official=source.get("official", False),
+            require_economic=source.get("require_economic", False),
+            fresh_exempt=source.get("fresh_exempt", False)))
     return items
 
 
@@ -351,11 +375,67 @@ def fetch_telegram(source: dict) -> list:
     return items
 
 
+def _strip_tags(fragment: str) -> str:
+    text = html.unescape(re.sub(r"<[^>]+>", " ", fragment or ""))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def parse_ssf_html(html_text: str, source: dict) -> list:
+    """يحلّل المركز الإعلامي للصندوق السيادي السوري ssf.gov.sy/ar/media-center.
+    كل خبر بطاقة <a href="/ar/media-center/<slug>"> فيها <time datetime>
+    بتاريخ يومي وعنوان h2/h3؛ لا RSS ولا تيليغرام رسميًا للصندوق."""
+    items, seen_links = [], set()
+    for href, block in re.findall(
+            r'<a\b[^>]*href="(/ar/media-center/[^"#?]+)"[^>]*>(.*?)</a>',
+            html_text, re.S):
+        link = urllib.parse.urljoin(source["url"], href)
+        if link in seen_links:
+            continue
+        m_title = re.search(r"<h[23][^>]*>(.*?)</h[23]>", block, re.S)
+        title = _strip_tags(m_title.group(1)) if m_title else ""
+        if not title:
+            continue
+        seen_links.add(link)
+        m_time = re.search(r'<time[^>]*datetime="([^"]+)"', block)
+        published = m_time.group(1).strip() if m_time else ""
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", published):
+            published += "T00:00:00+00:00"
+        summary = ""
+        if m_title:
+            m_p = re.search(r"<p[^>]*>(.*?)</p>", block[m_title.end():], re.S)
+            summary = _strip_tags(m_p.group(1)) if m_p else ""
+        items.append(Item(
+            title=title, link=link, source=source["name"],
+            tier=source.get("tier", 3), summary=summary,
+            published=published, official=source.get("official", False),
+            require_economic=source.get("require_economic", False),
+            fresh_exempt=source.get("fresh_exempt", False)))
+    return items
+
+
+def fetch_html_ssf(source: dict) -> list:
+    # GET حصرًا: طلب HEAD على ssf.gov.sy يعيد 404 فيبدو الموقع ميتًا
+    req = urllib.request.Request(
+        urllib.parse.quote(source["url"], safe=":/?&=%"),
+        headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            data = resp.read().decode("utf-8", "ignore")
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        log.error("فشل جلب %s (%s): %s", source["name"], source["url"], exc)
+        return []
+    items = parse_ssf_html(data, source)
+    log.info("%s: %d خبرًا (HTML)", source["name"], len(items))
+    return items
+
+
 def fetch_source(source: dict) -> list:
     """عزل فشل كل مصدر: أي استثناء يعيد قائمة فارغة ولا يوقف الباقي."""
     try:
         if source.get("type") == "telegram":
             return fetch_telegram(source)
+        if source.get("type") in ("html_ssf", "html"):
+            return fetch_html_ssf(source)
         return fetch_feed(source)
     except Exception as exc:  # noqa: BLE001 - عزل مقصود لكل مصدر
         log.error("خطأ غير متوقع في مصدر %s: %s", source.get("name"), exc)
@@ -457,7 +537,7 @@ def run(dry_run: bool, min_score: int, limit_per_source: int,
             if not is_economic(item, min_score):
                 skipped_non_econ += 1
                 continue
-            if not is_fresh(item, now, max_age_minutes):
+            if not passes_freshness(item, db, now, max_age_minutes):
                 skipped_old += 1
                 continue
             try:
@@ -465,6 +545,10 @@ def run(dry_run: bool, min_score: int, limit_per_source: int,
             except Exception as exc:  # noqa: BLE001
                 log.error("فشل فحص التكرار (%s)، رجوع للمحلي", exc)
                 db = SeenDB(DB_FILE)
+                # الرجوع للمحلي يلغي إعفاء fresh_exempt: يُعاد فحص الحداثة
+                if not passes_freshness(item, db, now, max_age_minutes):
+                    skipped_old += 1
+                    continue
                 duplicate = db.is_duplicate(item)
             if duplicate:
                 skipped_dup += 1
@@ -486,6 +570,9 @@ def run(dry_run: bool, min_score: int, limit_per_source: int,
         except Exception as exc:  # noqa: BLE001 - فشل Turso لا يعطّل البوت
             log.error("فشل منع التكرار الدائم (%s)، رجوع للمحلي", exc)
             db = SeenDB(DB_FILE)
+            if not passes_freshness(item, db, now, max_age_minutes):
+                skipped_old += 1
+                continue
             if db.is_duplicate(item):
                 skipped_dup += 1
                 continue

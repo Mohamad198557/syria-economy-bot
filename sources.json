@@ -545,6 +545,36 @@
    "official": false,
    "enabled": false,
    "note": "قناة ميتة منذ 2021."
+  },
+  {
+   "name": "رئاسة الجمهورية العربية السورية",
+   "url": "https://t.me/s/SyPresidency",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "require_economic": true,
+   "enabled": true,
+   "note": "قناة رسمية موثقة @SyPresidency مختبرة عبر المعاينة العامة 2026-12-19؛ أغلب منشوراتها سياسية فلا تمر إلا بمضمون اقتصادي فعلي (اجتماعات الرئيس الاقتصادية). لا تخلط مع @SyrianPresidency الميتة من عهد الأسد."
+  },
+  {
+   "name": "الصندوق السيادي السوري",
+   "url": "https://www.ssf.gov.sy/ar/media-center",
+   "type": "html_ssf",
+   "tier": 1,
+   "official": true,
+   "fresh_exempt": true,
+   "enabled": true,
+   "note": "المركز الإعلامي الرسمي؛ لا RSS ولا تيليغرام رسميًا للصندوق. كشط HTML بـGET حصرًا (HEAD يعيد 404)، تاريخ يومي وإيقاع أسبوعي فالإعفاء من حارس الحداثة مشروط بمنع التكرار الدائم Turso."
+  },
+  {
+   "name": "المؤسسة العامة للإمداد والتوريد",
+   "url": "https://t.me/s/SyrianGASP",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "require_economic": true,
+   "enabled": true,
+   "note": "قناة رسمية @SyrianGASP مختبرة عبر المعاينة العامة 2026-12-19؛ محتواها مناقصات وطلبات عروض بضجيج كبير فلا تمر إلا بمضمون اقتصادي فعلي."
   }
  ]
 }
