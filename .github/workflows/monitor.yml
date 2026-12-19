@@ -1,7 +1,8 @@
 name: Economic news monitor
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "*/30 * * * *"→ Runs every 30 minutes
+
   workflow_dispatch:
 jobs:
   monitor:
@@ -15,4 +16,6 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: python bot.py
