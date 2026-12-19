@@ -7,7 +7,10 @@
    "name": "سانا — وكالة الأنباء السورية",
    "tier": 1,
    "url": "https://sana.sy/feed/",
-   "type": "rss"
+   "type": "rss",
+   "official": true,
+   "require_economic": true,
+   "note": "وكالة الأنباء الرسمية السورية؛ official مع require_economic حتى لا تمر أخبارها غير الاقتصادية بمكافأة الجهة الرسمية (2026-12-19)."
   },
   {
    "enabled": true,
@@ -328,7 +331,8 @@
    "tier": 1,
    "official": true,
    "enabled": true,
-   "note": "قسم اقتصاد رسمي، RSS مختبر 2026-12-19."
+   "note": "قسم اقتصاد رسمي، RSS مختبر 2026-12-19؛ require_economic حتى لا يمر غير الاقتصادي بمكافأة الجهة الرسمية.",
+   "require_economic": true
   },
   {
    "name": "تلفزيون سوريا",
@@ -488,9 +492,9 @@
    "url": "https://les.org.sy/feed/",
    "type": "rss",
    "tier": 1,
-   "official": true,
+   "official": false,
    "enabled": true,
-   "note": "RSS فرع اللاذقية مختبر 2026-12-19: 10 عناصر، أحدثها 2026-11-25. لا مصدر مركزي للنقابة."
+   "note": "RSS فرع اللاذقية مختبر 2026-12-19: 10 عناصر، أحدثها 2026-11-25. لا مصدر مركزي للنقابة. official=false: نقابة مهنية لا جهة حكومية، فيخضع لفلترة الصلة بسوريا (2026-12-19)."
   },
   {
    "name": "بلدي نيوز — تيليغرام",

@@ -332,7 +332,8 @@ from bot import has_syria_relevance
 
 
 class SyriaRelevanceTest(unittest.TestCase):
-    """فلترة tier 2: خبر خارجي بلا صلة سورية أو تأثير مباشر يُرفض."""
+    """لا خبر غير عن سوريا من أي مكان: الرسمي يمر كما هو، وكل مصدر
+    آخر محليًا غير رسمي أو خارجيًا يحتاج صلة صريحة أو تأثيرًا مباشرًا."""
 
     def test_foreign_egypt_news_rejected(self):
         item = make("البنك المركزي المصري يثبت أسعار الفائدة وسعر الدولار "
@@ -362,8 +363,34 @@ class SyriaRelevanceTest(unittest.TestCase):
         self.assertIn("تأثير مباشر محتمل على سوريا", oil.reasons)
 
     def test_local_tier1_unchanged(self):
-        # مصدر محلي بلا ذكر صريح لسوريا يمر كما قبل الفلترة
+        # مصدر محلي غير رسمي يذكر الليرة (صلة صريحة) يمر
         item = make("المصرف المركزي يحدد سعر صرف الليرة أمام الدولار",
                     tier=1)
+        self.assertTrue(has_syria_relevance(item))
+        self.assertTrue(is_economic(item))
+
+    def test_local_non_official_egypt_news_rejected(self):
+        # بزنس2بزنس محلي غير رسمي: خبر مصر/البحر الأحمر بلا صلة يُرفض
+        item = make("خسائر مصر من تراجع إيرادات قناة السويس والشحن "
+                    "في البحر الأحمر تتجاوز 7 مليارات دولار", tier=1)
+        self.assertFalse(has_syria_relevance(item))
+        self.assertFalse(is_economic(item))
+        egypt = make("البورصة المصرية ترتفع والأسهم القيادية تقود "
+                     "المكاسب في القاهرة", tier=1)
+        self.assertFalse(has_syria_relevance(egypt))
+        self.assertFalse(is_economic(egypt))
+
+    def test_local_non_official_syria_news_passes(self):
+        item = make("أسعار الخبز والمحروقات ترتفع في أسواق دمشق وحلب",
+                    tier=1)
+        self.assertTrue(has_syria_relevance(item))
+        self.assertTrue(is_economic(item))
+
+    def test_official_passes_without_explicit_mention(self):
+        # جهة رسمية سورية: تمر بطبيعتها ولو بلا ذكر صريح لسوريا
+        item = classify(Item(
+            title="إعلان مناقصة لتوريد القمح إلى المطاحن العامة",
+            link="https://example.com/official", source="وزارة",
+            tier=1, official=True))
         self.assertTrue(has_syria_relevance(item))
         self.assertTrue(is_economic(item))
