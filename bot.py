@@ -54,6 +54,33 @@ PROTOCOL = ["تهنئة", "نهنئ", "يتقدم بأحر", "بأسمى آيا�
             "ببالغ الحزن", "عيد ميلاد", "بمناسبة عيد", "ذكرى تأسيس", "حفل تكريم",
             "تكريم المتفوقين", "زيارة مجاملة", "وداع رسمي", "استقبال رسمي"]
 SYRIA_TERMS = ["سوريا", "سوري", "دمشق", "حلب", "الليرة"]
+# فلترة الصلة بسوريا (طلب محمد 2026-12-19): المصادر الخارجية tier>=2
+# لا تمر إلا بصلة سورية صريحة أو مؤشر تأثير مباشر قوي على سوريا.
+# قائمة محافظة بعبارات مركبة، لا كلمات اقتصادية عامة: «الدولار» وحده
+# لا يكفي (خبر دولار مصر لا يمر)، و«معبر» وحده لا يكفي (معابر فلسطين).
+SYRIA_EXPLICIT = SYRIA_TERMS + [
+    "حمص", "اللاذقية", "طرطوس", "إدلب", "درعا", "حماة", "دير الزور",
+    "الرقة", "الحسكة", "القامشلي", "السويداء", "باب الهوى", "معبر نصيب",
+    "جديدة يابوس", "معبر البوكمال", "معبر كسب", "مرفأ اللاذقية",
+    "ميناء طرطوس", "مطار دمشق", "قانون قيصر",
+]
+DIRECT_IMPACT = [
+    # طاقة وأسعار عالمية تنعكس على المحروقات والأسعار في سوريا
+    "أسعار النفط", "سعر النفط", "خام برنت", "برنت", "أوبك",
+    "مضيق هرمز", "باب المندب", "أسعار الغاز", "سعر الغاز",
+    # ذهب وغذاء عالميان
+    "أسعار الذهب", "سعر الذهب", "الأوقية", "أسعار القمح",
+    "أسعار الغذاء العالمية",
+    # عقوبات ودولار عالمي وفائدة أمريكية
+    "العقوبات", "مؤشر الدولار", "الدولار عالميًا",
+    "أسعار الفائدة الأمريكية", "الاحتياطي الفيدرالي",
+    # ممرات تجارية إقليمية تمس الإمداد والتجارة السورية
+    "قناة السويس", "الشحن في البحر الأحمر", "ملاحة البحر الأحمر",
+    # إنجليزية
+    "oil prices", "brent", "gold prices", "wheat prices", "sanctions",
+    "dollar index", "federal reserve", "strait of hormuz", "suez canal",
+    "red sea shipping",
+]
 
 
 @dataclass
@@ -96,6 +123,9 @@ def classify(item: Item) -> Item:
     if score > 0 and any(normalize(t) in hay for t in SYRIA_TERMS):
         score += 2
         reasons.append("صلة مباشرة بسوريا")
+    elif score > 0 and item.tier >= 2 and any(
+            normalize(t) in hay for t in DIRECT_IMPACT):
+        reasons.append("تأثير مباشر محتمل على سوريا")
     if score > 0 and item.tier == 1:
         score += 1
         reasons.append("مصدر محلي")
@@ -110,8 +140,19 @@ def classify(item: Item) -> Item:
     return item
 
 
+def has_syria_relevance(item: Item) -> bool:
+    """صلة بسوريا أو تأثير مباشر فيها. المصادر المحلية/الرسمية tier 1
+    صلتها بطبيعتها فتمر كما هي؛ الخارجية tier>=2 تحتاج ذكرًا صريحًا
+    لسوريا/مدنها/معابرها أو عبارة تأثير مباشر قوية من DIRECT_IMPACT."""
+    if item.tier < 2:
+        return True
+    hay = normalize(item.title + " " + item.summary)
+    return any(normalize(t) in hay for t in SYRIA_EXPLICIT + DIRECT_IMPACT)
+
+
 def is_economic(item: Item, min_score: int = 3) -> bool:
-    return item.score >= min_score and bool(item.reasons)
+    return (item.score >= min_score and bool(item.reasons)
+            and has_syria_relevance(item))
 
 
 def is_protocol_only(item: Item) -> bool:

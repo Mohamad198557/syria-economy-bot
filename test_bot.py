@@ -326,3 +326,44 @@ class FreshExemptTest(unittest.TestCase):
     def test_non_exempt_old_blocked_even_with_turso(self):
         self.item.fresh_exempt = False
         self.assertFalse(passes_freshness(self.item, self.turso, self.now, 40))
+
+
+from bot import has_syria_relevance
+
+
+class SyriaRelevanceTest(unittest.TestCase):
+    """فلترة tier 2: خبر خارجي بلا صلة سورية أو تأثير مباشر يُرفض."""
+
+    def test_foreign_egypt_news_rejected(self):
+        item = make("البنك المركزي المصري يثبت أسعار الفائدة وسعر الدولار "
+                    "أمام الجنيه في القاهرة", tier=2)
+        self.assertGreaterEqual(item.score, 3)  # اقتصادي فعلًا
+        self.assertFalse(has_syria_relevance(item))
+        self.assertFalse(is_economic(item))
+
+    def test_foreign_iran_economy_rejected(self):
+        item = make("اقتصاد إيران ينكمش 10.8% والتضخم يرتفع في طهران",
+                    tier=2)
+        self.assertFalse(is_economic(item))
+
+    def test_foreign_mentioning_syria_passes(self):
+        item = make("اتفاق تجاري جديد يفتح أسواق العراق أمام الصادرات "
+                    "السورية عبر معبر البوكمال", tier=2)
+        self.assertTrue(has_syria_relevance(item))
+        self.assertTrue(is_economic(item))
+
+    def test_global_oil_and_gold_pass(self):
+        oil = make("أسعار النفط ترتفع وخام برنت يتجاوز 90 دولارًا "
+                   "وسط مخاوف الإمدادات", tier=2)
+        gold = make("أسعار الذهب تسجل مستوى قياسيًا جديدًا عند 2700 من الدولار للأوقية",
+                    tier=2)
+        self.assertTrue(is_economic(oil))
+        self.assertTrue(is_economic(gold))
+        self.assertIn("تأثير مباشر محتمل على سوريا", oil.reasons)
+
+    def test_local_tier1_unchanged(self):
+        # مصدر محلي بلا ذكر صريح لسوريا يمر كما قبل الفلترة
+        item = make("المصرف المركزي يحدد سعر صرف الليرة أمام الدولار",
+                    tier=1)
+        self.assertTrue(has_syria_relevance(item))
+        self.assertTrue(is_economic(item))
