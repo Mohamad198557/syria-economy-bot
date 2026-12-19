@@ -329,6 +329,222 @@
    "official": true,
    "enabled": true,
    "note": "قسم اقتصاد رسمي، RSS مختبر 2026-12-19."
+  },
+  {
+   "name": "تلفزيون سوريا",
+   "url": "https://www.syria.tv/feed",
+   "type": "rss",
+   "tier": 1,
+   "official": false,
+   "enabled": true,
+   "note": "RSS مختبر 2026-12-19: 67 عنصرًا، أحدثها 2026-12-19 07:03 +03. عام بفلترة اقتصادية."
+  },
+  {
+   "name": "وكالة الأناضول عربي",
+   "url": "https://www.aa.com.tr/ar/rss/default?cat=guncel",
+   "type": "rss",
+   "tier": 2,
+   "official": false,
+   "enabled": true,
+   "note": "RSS مختبر 2026-12-19: 30 عنصرًا، أحدثها 2026-12-19 04:27 +03. عام بفلترة."
+  },
+  {
+   "name": "الميادين — تيليغرام",
+   "url": "https://t.me/s/almayadeen",
+   "type": "telegram",
+   "tier": 2,
+   "official": false,
+   "enabled": true,
+   "note": "قناة @almayadeen مختبرة 2026-12-19: 20 منشورًا، أحدثها 2026-12-18 21:52 UTC. موقعها 403."
+  },
+  {
+   "name": "اقتصاد الشرق — تيليغرام",
+   "url": "https://t.me/s/asharqbusiness",
+   "type": "telegram",
+   "tier": 2,
+   "official": false,
+   "enabled": true,
+   "note": "قناة @asharqbusiness مختبرة 2026-12-19: 20 منشورًا، أحدثها 2026-12-18 20:30 UTC. موقعها 403."
+  },
+  {
+   "name": "فرانس 24 عربي — تيليغرام",
+   "url": "https://t.me/s/france24_ar",
+   "type": "telegram",
+   "tier": 2,
+   "official": false,
+   "enabled": true,
+   "note": "قناة @france24_ar مختبرة 2026-12-19: 20 منشورًا، أحدثها 2026-12-18 21:05 UTC."
+  },
+  {
+   "name": "حلب اليوم",
+   "url": "https://halabtodaytv.net/feed/",
+   "type": "rss",
+   "tier": 1,
+   "official": false,
+   "enabled": true,
+   "note": "RSS مختبر 2026-12-19: 10 عناصر، أحدثها 2026-12-16."
+  },
+  {
+   "name": "اتحاد غرف التجارة السورية",
+   "url": "https://t.me/s/SYRtrade",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @SYRtrade مختبرة 2026-12-19: 12 منشورًا، أحدثها 2026-12-15."
+  },
+  {
+   "name": "اتحاد غرف الصناعة السورية",
+   "url": "https://t.me/s/fscisy",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @fscisy مختبرة 2026-12-19: 9 منشورات، أحدثها 2026-12-16."
+  },
+  {
+   "name": "غرفة صناعة دمشق وريفها",
+   "url": "https://t.me/s/dcisyriaorg",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية @dcisyriaorg مختبرة 2026-12-19: 5 منشورات، أحدثها 2026-12-18."
+  },
+  {
+   "name": "المؤسسة العامة للبريد",
+   "url": "https://t.me/s/syrianpostestablishment",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية مختبرة 2026-12-19: 9 منشورات، أحدثها 2026-12-18."
+  },
+  {
+   "name": "الخطوط الجوية السورية",
+   "url": "https://t.me/s/SyrianAirlinesGo",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "قناة رسمية مختبرة 2026-12-19: 17 منشورًا، أحدثها 2026-12-14."
+  },
+  {
+   "name": "هيئة المعادن الثمينة — أسعار الذهب",
+   "url": "https://t.me/s/jewelers2021",
+   "type": "telegram",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "تسعيرة ذهب رسمية يومية، مختبرة 2026-12-19: 20 منشورًا، أحدثها 2026-12-17."
+  },
+  {
+   "name": "جسور للدراسات",
+   "url": "https://t.me/s/jusoorstudies",
+   "type": "telegram",
+   "tier": 1,
+   "official": false,
+   "enabled": true,
+   "note": "قناة مختبرة 2026-12-19: 8 منشورات، أحدثها 2026-12-17. بفلترة اقتصادية."
+  },
+  {
+   "name": "داما بوست",
+   "url": "https://damapost.com/feed/",
+   "type": "rss",
+   "tier": 1,
+   "official": false,
+   "enabled": true,
+   "note": "RSS مختبر 2026-12-19: 10 عناصر، أحدثها 2026-12-19."
+  },
+  {
+   "name": "داماس بوست — تيليغرام",
+   "url": "https://t.me/s/Damaspost2",
+   "type": "telegram",
+   "tier": 1,
+   "official": false,
+   "enabled": true,
+   "note": "قناة @Damaspost2 مختبرة 2026-12-19: 16 منشورًا، أحدثها 2026-12-18."
+  },
+  {
+   "name": "سناك سوري",
+   "url": "https://snacksyrian.com/feed/",
+   "type": "rss",
+   "tier": 1,
+   "official": false,
+   "enabled": true,
+   "note": "RSS مختبر 2026-12-19: 10 عناصر، أحدثها 2026-12-16."
+  },
+  {
+   "name": "نقابة المهندسين — فرع اللاذقية",
+   "url": "https://les.org.sy/feed/",
+   "type": "rss",
+   "tier": 1,
+   "official": true,
+   "enabled": true,
+   "note": "RSS فرع اللاذقية مختبر 2026-12-19: 10 عناصر، أحدثها 2026-11-25. لا مصدر مركزي للنقابة."
+  },
+  {
+   "name": "بلدي نيوز — تيليغرام",
+   "url": "https://t.me/s/baladinews",
+   "type": "telegram",
+   "tier": 1,
+   "official": false,
+   "enabled": false,
+   "note": "قناة متوقفة: أحدث منشور 2025-12-31 في فحص 2026-12-19."
+  },
+  {
+   "name": "أثر برس — تيليغرام",
+   "url": "https://t.me/s/athrpress",
+   "type": "telegram",
+   "tier": 1,
+   "official": false,
+   "enabled": false,
+   "note": "متوقفة منذ 2025-12-24."
+  },
+  {
+   "name": "محروقات — تيليغرام",
+   "url": "https://t.me/s/MahrukatServices",
+   "type": "telegram",
+   "tier": 1,
+   "official": false,
+   "enabled": false,
+   "note": "متوقفة منذ 2026-05-01."
+  },
+  {
+   "name": "مجلة الاقتصادية RSS",
+   "url": "https://aliqtisadiya.com/feed/",
+   "type": "rss",
+   "tier": 1,
+   "official": false,
+   "enabled": false,
+   "note": "HTTP 520 في فحص 2026-12-19؛ يُعاد فحصها من Actions."
+  },
+  {
+   "name": "سورياد — جمعية رجال الأعمال السوريين",
+   "url": "https://suriad.org.tr/feed/",
+   "type": "rss",
+   "tier": 1,
+   "official": false,
+   "enabled": false,
+   "note": "مهلة جلب في فحص 2026-12-19؛ مقرها إسطنبول."
+  },
+  {
+   "name": "غرفة تجارة دمشق — تيليغرام",
+   "url": "https://t.me/s/damcham",
+   "type": "telegram",
+   "tier": 1,
+   "official": false,
+   "enabled": false,
+   "note": "معاينة فارغة في فحص 2026-12-19 رغم نشاط موثق؛ قوائم موقعها JS."
+  },
+  {
+   "name": "الاتحاد العام لنقابات العمال — تيليغرام",
+   "url": "https://t.me/s/syrian_workers",
+   "type": "telegram",
+   "tier": 1,
+   "official": false,
+   "enabled": false,
+   "note": "قناة ميتة منذ 2021."
   }
  ]
 }
