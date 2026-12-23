@@ -100,7 +100,11 @@ SYRIA_EXPLICIT = SYRIA_TERMS + [
     "mohammed yassin saleh", "mohammad sameh hamedh",
     "mazen al-salhani", "mohammad skaf", "yaarub bader",
     "khaled zaarour", "khaled fawaz zaarour", "basel abdul hannan",
-    "abdulkader husrieh", "abdulkader husriyeh", "husrieh",
+    # حاكم المركزي محمد صفوت رسلان (من أيار 2026)؛ حصرية صار مستشارًا
+    "mohammad safwat raslan", "mohamed safwat raslan",
+    "mohammad safwat arslan", "safwat raslan", "safwat arslan",
+    "safwat ruslan", "abdulkader husrieh", "abdulkader husriyeh",
+    "husrieh",
     "hussein al-salamah",
 ]
 
