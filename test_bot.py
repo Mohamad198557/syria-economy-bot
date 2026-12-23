@@ -28,7 +28,7 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(item.priority, "عاجل")
 
     def test_english_economic(self):
-        item = make("Oil prices rise as central bank signals interest rate cut", tier=2)
+        item = make("Oil prices rise as Syria central bank signals interest rate cut", tier=2)
         self.assertTrue(is_economic(item))
 
 
@@ -332,8 +332,8 @@ from bot import has_syria_relevance
 
 
 class SyriaRelevanceTest(unittest.TestCase):
-    """لا خبر غير عن سوريا من أي مكان: الرسمي يمر كما هو، وكل مصدر
-    آخر محليًا غير رسمي أو خارجيًا يحتاج صلة صريحة أو تأثيرًا مباشرًا."""
+    """خبر سوري فقط (تشديد 2026-12-23): الرسمي يمر كما هو، وكل مصدر
+    آخر يحتاج ذكرًا صريحًا لسوريا؛ التأثير المتوقع وحده لا يكفي."""
 
     def test_foreign_egypt_news_rejected(self):
         item = make("البنك المركزي المصري يثبت أسعار الفائدة وسعر الدولار "
@@ -353,14 +353,24 @@ class SyriaRelevanceTest(unittest.TestCase):
         self.assertTrue(has_syria_relevance(item))
         self.assertTrue(is_economic(item))
 
-    def test_global_oil_and_gold_pass(self):
+    def test_global_oil_and_gold_without_syria_rejected(self):
+        # تشديد محمد 2026-12-23: أخبار التأثير المتوقع بلا ذكر سوريا لا تمر
         oil = make("أسعار النفط ترتفع وخام برنت يتجاوز 90 دولارًا "
                    "وسط مخاوف الإمدادات", tier=2)
         gold = make("أسعار الذهب تسجل مستوى قياسيًا جديدًا عند 2700 من الدولار للأوقية",
                     tier=2)
-        self.assertTrue(is_economic(oil))
-        self.assertTrue(is_economic(gold))
-        self.assertIn("تأثير مباشر محتمل على سوريا", oil.reasons)
+        sanctions = make("عقوبات جديدة على قطاع الطاقة وارتفاع أسعار الغاز",
+                         tier=2)
+        self.assertFalse(has_syria_relevance(oil))
+        self.assertFalse(is_economic(oil))
+        self.assertFalse(is_economic(gold))
+        self.assertFalse(is_economic(sanctions))
+
+    def test_global_news_mentioning_syria_passes(self):
+        item = make("أسعار النفط ترتفع مع مخاوف الإمدادات عبر سوريا "
+                    "وخام برنت يتجاوز 90 دولارًا", tier=2)
+        self.assertTrue(has_syria_relevance(item))
+        self.assertTrue(is_economic(item))
 
     def test_local_tier1_unchanged(self):
         # مصدر محلي غير رسمي يذكر الليرة (صلة صريحة) يمر
