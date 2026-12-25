@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("economic-news-bot")
@@ -34,6 +35,13 @@ SOURCES_FILE = BASE / "sources.json"
 DB_FILE = BASE / "seen.db"
 TIMEOUT = 15
 USER_AGENT = "Mozilla/5.0 (compatible; AlkhatibEconomicMonitor/1.0)"
+DAMASCUS_TZ = ZoneInfo("Asia/Damascus")
+# مهلة حجز الإرسال: بعدها يُعدّ الحجز عالقًا (انهيار قبل تأكيد النتيجة)
+# ويمكن استرداده. الإرسال الفاشل صراحة يتحول فورًا إلى failed ولا ينتظرها.
+CLAIM_LEASE_MINUTES = 120
+# أقصى عمر لخبر فشل إرساله أو علق حجزه حتى يبقى مؤهلًا لإعادة المحاولة
+# رغم حارس الحداثة العادي؛ بعدها يحتاج مراجعة يدوية لا إعادة آلية.
+RETRY_MAX_AGE_MINUTES = 24 * 60
 
 # قواعد التصنيف: (التصنيف، الوزن، كلمات)
 RULES = [
@@ -118,11 +126,16 @@ class Item:
     summary: str = ""
     published: str = ""
     score: int = 0
+    # درجة قواعد المضمون الاقتصادي وحدها، قبل مكافآت الصلة/المصدر.
+    # لا يمر أي خبر، رسميًا كان أم صحفيًا، إذا كانت صفرًا.
+    economic_score: int = 0
     reasons: list = field(default_factory=list)
     priority: str = "عادي"
     official: bool = False
-    # مصدر رسمي أغلب محتواه غير اقتصادي (الرئاسة، الإمداد والتوريد):
-    # لا مكافأة جهة رسمية إلا بمضمون اقتصادي فعلي من القواعد
+    # press افتراضيًا لغير الرسمي؛ other للجهات غير الصحفية صراحة.
+    source_kind: str = ""
+    # يبقى للتوافق مع sources.json، لكنه لم يعد شرطًا خاصًا:
+    # المضمون الاقتصادي الفعلي مطلوب من كل المصادر الرسمية.
     require_economic: bool = False
     # مصدر بطيء الإيقاع بتاريخ يومي (الصندوق السيادي): يتجاوز حارس
     # الحداثة فقط حين منع التكرار الدائم Turso مفعّل فعلًا
@@ -146,18 +159,21 @@ def classify(item: Item) -> Item:
         if hits:
             score += weight + min(len(hits) - 1, 2)
             reasons.append(f"{label}: {'، '.join(hits[:3])}")
-    if score > 0 and any(normalize(t) in hay for t in SYRIA_TERMS):
+    economic_score = score
+    if economic_score > 0 and any(normalize(t) in hay for t in SYRIA_TERMS):
         score += 2
         reasons.append("صلة مباشرة بسوريا")
-    if score > 0 and item.tier == 1:
+    if economic_score > 0 and item.tier == 1:
         score += 1
         reasons.append("مصدر محلي")
-    # مكافآتا سوريا والمصدر المحلي لا تُمنحان إلا إذا درجة القواعد >0،
-    # لذا score>0 هنا تعني مضمونًا اقتصاديًا فعليًا
-    if item.official and (score > 0 or not item.require_economic):
+    # رسمية المصدر ليست مضمونًا اقتصاديًا: لا مكافأة ولا تمرير
+    # لمجرد أن الناشر جهة رسمية. المكافأة ترتيب أولوية فقط بعد
+    # ثبوت مضمون اقتصادي فعلي من قواعد التصنيف.
+    if item.official and economic_score > 0:
         score += 5
-        reasons.append("جهة رسمية ذات صلة اقتصادية")
+        reasons.append("مصدر رسمي")
     breaking = any(b in hay for b in BREAKING)
+    item.economic_score = economic_score
     item.score, item.reasons = score, reasons
     item.priority = "عاجل" if breaking and score >= 4 else ("عالية" if score >= 7 else "عادي")
     return item
@@ -175,8 +191,16 @@ def has_syria_relevance(item: Item) -> bool:
 
 
 def is_economic(item: Item, min_score: int = 3) -> bool:
-    return (item.score >= min_score and bool(item.reasons)
-            and has_syria_relevance(item))
+    return (item.economic_score > 0 and item.score >= min_score
+            and bool(item.reasons) and has_syria_relevance(item))
+
+
+def source_kind_label(item: Item) -> str:
+    if item.official:
+        return "رسمي"
+    if item.source_kind == "other":
+        return "غير ذلك (غير رسمي)"
+    return "صحفي (غير رسمي)"
 
 
 def is_protocol_only(item: Item) -> bool:
@@ -185,9 +209,7 @@ def is_protocol_only(item: Item) -> bool:
     hay = normalize(item.title + " " + item.summary)
     if not any(normalize(t) in hay for t in PROTOCOL):
         return False
-    bonus = 5 if "جهة رسمية ذات صلة اقتصادية" in item.reasons else 0
-    rule_score = item.score - bonus
-    return rule_score < 7
+    return item.economic_score < 7
 
 
 def parse_published(raw: str):
@@ -236,42 +258,208 @@ def passes_freshness(item: Item, db, now: datetime, max_age_minutes: int) -> boo
     return is_fresh(item, now, max_age_minutes)
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _is_stale_claim(status: str, claimed_at: str | None,
+                    now: datetime | None = None) -> bool:
+    if status != "claimed":
+        return False
+    if not claimed_at:
+        return True
+    parsed = parse_published(claimed_at)
+    if parsed is None:
+        return True
+    return parsed <= (now or datetime.now(timezone.utc)) - timedelta(
+        minutes=CLAIM_LEASE_MINUTES)
+
+
+def _is_retry_status(status: str | None, claimed_at: str | None = None) -> bool:
+    return status == "failed" or _is_stale_claim(status or "", claimed_at)
+
+
+_DELIVERY_COLUMNS = {
+    "status": "TEXT NOT NULL DEFAULT 'sent'",
+    "claimed_at": "TEXT",
+    "sent_at": "TEXT",
+    "attempts": "INTEGER NOT NULL DEFAULT 0",
+    "last_error": "TEXT",
+    "payload": "TEXT",
+}
+
+_CREATE_SEEN_SQL = (
+    "CREATE TABLE IF NOT EXISTS seen ("
+    "link_hash TEXT PRIMARY KEY, title_norm TEXT, link TEXT, seen_at TEXT, "
+    "status TEXT NOT NULL DEFAULT 'sent', claimed_at TEXT, sent_at TEXT, "
+    "attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, payload TEXT)"
+)
+
+_CLAIM_SQL = (
+    "INSERT INTO seen "
+    "(link_hash, title_norm, link, seen_at, status, claimed_at, sent_at, "
+    "attempts, last_error, payload) VALUES (?,?,?,?, 'claimed', ?, NULL, 1, NULL, ?) "
+    "ON CONFLICT(link_hash) DO UPDATE SET "
+    "title_norm=excluded.title_norm, link=excluded.link, status='claimed', "
+    "claimed_at=excluded.claimed_at, attempts=seen.attempts + 1, "
+    "last_error=NULL, payload=excluded.payload "
+    "WHERE seen.status='failed' OR (seen.status='claimed' AND "
+    "(seen.claimed_at IS NULL OR seen.claimed_at <= ?))"
+)
+
+_MARK_SENT_SQL = (
+    "INSERT INTO seen "
+    "(link_hash, title_norm, link, seen_at, status, claimed_at, sent_at, "
+    "attempts, last_error, payload) VALUES (?,?,?,?, 'sent', NULL, ?, 1, NULL, ?) "
+    "ON CONFLICT(link_hash) DO UPDATE SET status='sent', "
+    "sent_at=excluded.sent_at, last_error=NULL, payload=excluded.payload"
+)
+
+_MARK_FAILED_SQL = (
+    "INSERT INTO seen "
+    "(link_hash, title_norm, link, seen_at, status, claimed_at, sent_at, "
+    "attempts, last_error, payload) VALUES (?,?,?,?, 'failed', ?, NULL, 1, ?, ?) "
+    "ON CONFLICT(link_hash) DO UPDATE SET status='failed', "
+    "last_error=excluded.last_error, payload=excluded.payload"
+)
+
+
+
+def _item_payload(item: Item) -> str:
+    """بيانات كافية لإعادة محاولة التسليم حتى لو اختفى الخبر من المصدر."""
+    return json.dumps({
+        "title": item.title,
+        "link": item.link,
+        "source": item.source,
+        "tier": item.tier,
+        "summary": item.summary,
+        "published": item.published,
+        "official": item.official,
+        "source_kind": item.source_kind,
+        "require_economic": item.require_economic,
+        "fresh_exempt": item.fresh_exempt,
+    }, ensure_ascii=False)
+
+
+def _item_from_payload(raw: str | None) -> Item | None:
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+        return Item(
+            title=str(data["title"]), link=str(data["link"]),
+            source=str(data["source"]), tier=int(data.get("tier", 3)),
+            summary=str(data.get("summary", "")),
+            published=str(data.get("published", "")),
+            official=bool(data.get("official", False)),
+            source_kind=str(data.get("source_kind", "")),
+            require_economic=bool(data.get("require_economic", False)),
+            fresh_exempt=bool(data.get("fresh_exempt", False)))
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
 class SeenDB:
+    """حالة تسليم محلية: claimed قبل الإرسال، ثم sent أو failed.
+
+    الصفوف القديمة بلا حالة تُعامل sent افتراضيًا حتى لا يعاد إرسال
+    أرشيف كامل بعد الترقية. الفشل الصريح قابل لإعادة المحاولة، والحجز
+    العالق قابل للاسترداد بعد مهلة CLAIM_LEASE_MINUTES.
+    """
+
     def __init__(self, path: Path):
         self.conn = sqlite3.connect(path)
-        self.conn.execute(
-            "CREATE TABLE IF NOT EXISTS seen (link_hash TEXT PRIMARY KEY, title_norm TEXT, link TEXT, seen_at TEXT)"
-        )
+        self.conn.execute(_CREATE_SEEN_SQL)
+        existing = {row[1] for row in self.conn.execute("PRAGMA table_info(seen)")}
+        for column, definition in _DELIVERY_COLUMNS.items():
+            if column not in existing:
+                self.conn.execute(
+                    f"ALTER TABLE seen ADD COLUMN {column} {definition}")
         self.conn.commit()
 
     @staticmethod
     def _hash(link: str) -> str:
         return hashlib.sha256(link.strip().encode()).hexdigest()
 
+    def _exact_row(self, item: Item):
+        return self.conn.execute(
+            "SELECT status, claimed_at FROM seen WHERE link_hash=?",
+            (self._hash(item.link),)).fetchone()
+
+    def delivery_status(self, item: Item) -> str | None:
+        row = self._exact_row(item)
+        return row[0] if row else None
+
+    def is_retry(self, item: Item) -> bool:
+        row = self._exact_row(item)
+        return bool(row and _is_retry_status(row[0], row[1]))
+
     def is_duplicate(self, item: Item, threshold: float = 0.82) -> bool:
-        cur = self.conn.execute("SELECT 1 FROM seen WHERE link_hash=?", (self._hash(item.link),))
-        if cur.fetchone():
+        exact = self._exact_row(item)
+        if exact and not _is_retry_status(exact[0], exact[1]):
             return True
         title_norm = normalize(item.title)
         rows = self.conn.execute(
-            "SELECT title_norm FROM seen ORDER BY seen_at DESC LIMIT 500"
-        ).fetchall()
-        return any(
-            difflib.SequenceMatcher(None, title_norm, r[0]).ratio() >= threshold for r in rows
-        )
+            "SELECT link_hash, title_norm, status, claimed_at FROM seen "
+            "ORDER BY seen_at DESC LIMIT 500").fetchall()
+        item_hash = self._hash(item.link)
+        for link_hash, other_title, status, claimed_at in rows:
+            if link_hash == item_hash or _is_retry_status(status, claimed_at):
+                continue
+            if other_title and difflib.SequenceMatcher(
+                    None, title_norm, other_title).ratio() >= threshold:
+                return True
+        return False
+
+    def claim(self, item: Item) -> bool:
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(minutes=CLAIM_LEASE_MINUTES)).isoformat()
+        cur = self.conn.execute(_CLAIM_SQL, (
+            self._hash(item.link), normalize(item.title), item.link,
+            now.isoformat(), now.isoformat(), _item_payload(item), cutoff))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def mark_sent(self, item: Item) -> None:
+        now = _utc_now_iso()
+        self.conn.execute(_MARK_SENT_SQL, (
+            self._hash(item.link), normalize(item.title), item.link, now, now,
+            _item_payload(item)))
+        self.conn.commit()
+
+    def mark_failed(self, item: Item, error: str = "telegram_send_failed") -> None:
+        now = _utc_now_iso()
+        self.conn.execute(_MARK_FAILED_SQL, (
+            self._hash(item.link), normalize(item.title), item.link,
+            now, now, error, _item_payload(item)))
+        self.conn.commit()
+
+    def pending_retries(self, limit: int = 100) -> list:
+        rows = self.conn.execute(
+            "SELECT payload, status, claimed_at FROM seen "
+            "WHERE status IN ('failed', 'claimed') "
+            "ORDER BY claimed_at ASC LIMIT ?", (limit,)).fetchall()
+        items = []
+        for payload, status, claimed_at in rows:
+            if not _is_retry_status(status, claimed_at):
+                continue
+            item = _item_from_payload(payload)
+            if item is not None:
+                items.append(item)
+        return items
 
     def mark(self, item: Item) -> None:
-        self.conn.execute(
-            "INSERT OR IGNORE INTO seen VALUES (?,?,?,?)",
-            (self._hash(item.link), normalize(item.title), item.link,
-             datetime.now(timezone.utc).isoformat()),
-        )
-        self.conn.commit()
+        """توافق خلفي: mark تعني تسليمًا مؤكدًا، لا مجرد محاولة."""
+        self.mark_sent(item)
 
 
 class TursoSeenDB:
-    """منع تكرار دائم عبر Turso (libSQL) بـ HTTP pipeline API، مكتبة قياسية فقط.
-    الحجز ذرّي: INSERT OR IGNORE قبل الإرسال، فلا يرسل تشغيلان الخبر نفسه."""
+    """منع تكرار دائم عبر Turso (libSQL) بـ HTTP pipeline API.
+
+    الحجز ذرّي قبل الإرسال لمنع تشغيلين من إرسال الخبر نفسه، لكنه
+    لم يعد نهائيًا: نجاح Telegram يحوّله إلى sent، وفشله الصريح إلى
+    failed القابل لإعادة المحاولة، والحجز العالق يُسترد بعد مهلة.
+    """
 
     def __init__(self, url: str, token: str, opener=None):
         host = url.strip()
@@ -282,9 +470,14 @@ class TursoSeenDB:
         self.endpoint = f"https://{host.rstrip('/')}/v2/pipeline"
         self.token = token
         self._opener = opener or urllib.request.urlopen
-        self._execute(
-            "CREATE TABLE IF NOT EXISTS seen "
-            "(link_hash TEXT PRIMARY KEY, title_norm TEXT, link TEXT, seen_at TEXT)")
+        self._execute(_CREATE_SEEN_SQL)
+        for column, definition in _DELIVERY_COLUMNS.items():
+            try:
+                self._execute(
+                    f"ALTER TABLE seen ADD COLUMN {column} {definition}")
+            except RuntimeError as exc:
+                if "duplicate column" not in str(exc).lower():
+                    raise
 
     def _execute(self, sql: str, args: list | None = None) -> dict:
         stmt = {"sql": sql}
@@ -308,27 +501,92 @@ class TursoSeenDB:
         return int(result.get("affected_row_count",
                               result.get("rows_affected", 0)) or 0)
 
-    def is_duplicate(self, item: Item, threshold: float = 0.82) -> bool:
+    @staticmethod
+    def _cell(row, index: int) -> str:
+        if not row or index >= len(row):
+            return ""
+        value = row[index]
+        if isinstance(value, dict):
+            return str(value.get("value") or "")
+        return str(value or "")
+
+    def _exact_row(self, item: Item):
         result = self._execute(
-            "SELECT title_norm FROM seen ORDER BY seen_at DESC LIMIT 500")
+            "SELECT status, claimed_at FROM seen WHERE link_hash=?",
+            [SeenDB._hash(item.link)])
+        rows = result.get("rows", [])
+        if not rows:
+            return None
+        return self._cell(rows[0], 0), self._cell(rows[0], 1) or None
+
+    def delivery_status(self, item: Item) -> str | None:
+        row = self._exact_row(item)
+        return row[0] if row else None
+
+    def is_retry(self, item: Item) -> bool:
+        row = self._exact_row(item)
+        return bool(row and _is_retry_status(row[0], row[1]))
+
+    def is_duplicate(self, item: Item, threshold: float = 0.82) -> bool:
+        exact = self._exact_row(item)
+        if exact and not _is_retry_status(exact[0], exact[1]):
+            return True
+        result = self._execute(
+            "SELECT link_hash, title_norm, status, claimed_at FROM seen "
+            "ORDER BY seen_at DESC LIMIT 500")
         title_norm = normalize(item.title)
+        item_hash = SeenDB._hash(item.link)
         for row in result.get("rows", []):
-            value = row[0].get("value", "") if row and isinstance(row[0], dict) else ""
-            if value and difflib.SequenceMatcher(
-                    None, title_norm, value).ratio() >= threshold:
+            link_hash = self._cell(row, 0)
+            other_title = self._cell(row, 1)
+            status = self._cell(row, 2)
+            claimed_at = self._cell(row, 3) or None
+            if link_hash == item_hash or _is_retry_status(status, claimed_at):
+                continue
+            if other_title and difflib.SequenceMatcher(
+                    None, title_norm, other_title).ratio() >= threshold:
                 return True
         return False
 
     def claim(self, item: Item) -> bool:
-        """حجز ذرّي قبل الإرسال: True إن حجزنا الخبر، False إن كان محجوزًا."""
-        result = self._execute(
-            "INSERT OR IGNORE INTO seen VALUES (?,?,?,?)",
-            [SeenDB._hash(item.link), normalize(item.title), item.link,
-             datetime.now(timezone.utc).isoformat()])
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(minutes=CLAIM_LEASE_MINUTES)).isoformat()
+        result = self._execute(_CLAIM_SQL, [
+            SeenDB._hash(item.link), normalize(item.title), item.link,
+            now.isoformat(), now.isoformat(), _item_payload(item), cutoff])
         return self._rows_affected(result) > 0
 
+    def mark_sent(self, item: Item) -> None:
+        now = _utc_now_iso()
+        self._execute(_MARK_SENT_SQL, [
+            SeenDB._hash(item.link), normalize(item.title), item.link, now, now,
+            _item_payload(item)])
+
+    def mark_failed(self, item: Item, error: str = "telegram_send_failed") -> None:
+        now = _utc_now_iso()
+        self._execute(_MARK_FAILED_SQL, [
+            SeenDB._hash(item.link), normalize(item.title), item.link,
+            now, now, error, _item_payload(item)])
+
+    def pending_retries(self, limit: int = 100) -> list:
+        result = self._execute(
+            "SELECT payload, status, claimed_at FROM seen "
+            "WHERE status IN ('failed', 'claimed') "
+            "ORDER BY claimed_at ASC LIMIT 100")
+        items = []
+        for row in result.get("rows", [])[:limit]:
+            status = self._cell(row, 1)
+            claimed_at = self._cell(row, 2) or None
+            if not _is_retry_status(status, claimed_at):
+                continue
+            item = _item_from_payload(self._cell(row, 0))
+            if item is not None:
+                items.append(item)
+        return items
+
     def mark(self, item: Item) -> None:
-        self.claim(item)
+        """توافق خلفي: mark تعني تسليمًا مؤكدًا، لا مجرد حجز."""
+        self.mark_sent(item)
 
 
 def open_seen_db(dry_run: bool = False):
@@ -354,7 +612,7 @@ def _regex_items(text: str, source: dict) -> list:
         title, link = grab("title"), grab("link")
         if title and link:
             items.append(Item(title=title, link=link, source=source["name"],
-                              tier=source.get("tier", 3), summary=grab("description"), official=source.get("official", False),
+                              tier=source.get("tier", 3), summary=grab("description"), official=source.get("official", False), source_kind=source.get("source_kind", ""),
                               require_economic=source.get("require_economic", False),
                               fresh_exempt=source.get("fresh_exempt", False),
                               published=grab("pubDate")))
@@ -369,7 +627,7 @@ def fetch_feed(source: dict) -> list:
             data = resp.read()
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         log.error("فشل جلب %s (%s): %s", source["name"], source["url"], exc)
-        return []
+        raise RuntimeError(f"source_fetch_failed:{source['name']}") from exc
     # بعض الخلاصات تسبقها وسوم HTML؛ نبدأ من أول إعلان XML أو وسم rss
     start = data.find(b"<?xml")
     if start < 0:
@@ -390,7 +648,7 @@ def fetch_feed(source: dict) -> list:
         title, link = text("title"), text("link")
         if title and link:
             items.append(Item(title=title, link=link, source=source["name"],
-                              tier=source.get("tier", 3), summary=text("description"), official=source.get("official", False),
+                              tier=source.get("tier", 3), summary=text("description"), official=source.get("official", False), source_kind=source.get("source_kind", ""),
                               require_economic=source.get("require_economic", False),
                               fresh_exempt=source.get("fresh_exempt", False),
                               published=text("pubDate")))
@@ -425,7 +683,7 @@ def parse_telegram_preview(html_text: str, source: dict) -> list:
             title=title, link=f"https://t.me/{m_post.group(1)}",
             source=source["name"], tier=source.get("tier", 3),
             summary=text, published=m_time.group(1) if m_time else "",
-            official=source.get("official", False),
+            official=source.get("official", False), source_kind=source.get("source_kind", ""),
             require_economic=source.get("require_economic", False),
             fresh_exempt=source.get("fresh_exempt", False)))
     return items
@@ -438,7 +696,7 @@ def fetch_telegram(source: dict) -> list:
             data = resp.read().decode("utf-8", "ignore")
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         log.error("فشل جلب %s (%s): %s", source["name"], source["url"], exc)
-        return []
+        raise RuntimeError(f"source_fetch_failed:{source['name']}") from exc
     items = parse_telegram_preview(data, source)
     log.info("%s: %d منشورًا (تيليغرام)", source["name"], len(items))
     return items
@@ -476,7 +734,7 @@ def parse_ssf_html(html_text: str, source: dict) -> list:
         items.append(Item(
             title=title, link=link, source=source["name"],
             tier=source.get("tier", 3), summary=summary,
-            published=published, official=source.get("official", False),
+            published=published, official=source.get("official", False), source_kind=source.get("source_kind", ""),
             require_economic=source.get("require_economic", False),
             fresh_exempt=source.get("fresh_exempt", False)))
     return items
@@ -492,36 +750,74 @@ def fetch_html_ssf(source: dict) -> list:
             data = resp.read().decode("utf-8", "ignore")
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         log.error("فشل جلب %s (%s): %s", source["name"], source["url"], exc)
-        return []
+        raise RuntimeError(f"source_fetch_failed:{source['name']}") from exc
     items = parse_ssf_html(data, source)
     log.info("%s: %d خبرًا (HTML)", source["name"], len(items))
     return items
 
 
-def fetch_source(source: dict) -> list:
-    """عزل فشل كل مصدر: أي استثناء يعيد قائمة فارغة ولا يوقف الباقي."""
+def _fetch_source_result(source: dict) -> tuple[list, bool]:
+    """يجلب مصدرًا واحدًا ويعيد (العناصر، نجح الجلب؟).
+
+    القائمة الفارغة وحدها لا تعني الفشل؛ قد ينجح المصدر ولا ينشر
+    جديدًا. لذلك تُحمل حالة الصحة منفصلة عن العناصر.
+    """
     try:
         if source.get("type") == "telegram":
-            return fetch_telegram(source)
+            return fetch_telegram(source), True
         if source.get("type") in ("html_ssf", "html"):
-            return fetch_html_ssf(source)
-        return fetch_feed(source)
+            return fetch_html_ssf(source), True
+        return fetch_feed(source), True
     except Exception as exc:  # noqa: BLE001 - عزل مقصود لكل مصدر
         log.error("خطأ غير متوقع في مصدر %s: %s", source.get("name"), exc)
-        return []
+        return [], False
+
+
+def fetch_source(source: dict) -> list:
+    """عزل فشل كل مصدر: أي استثناء يعيد قائمة فارغة ولا يوقف الباقي."""
+    return _fetch_source_result(source)[0]
+
+
+def fetch_all_with_health(sources: list, max_workers: int = 10) -> tuple[list, dict]:
+    """جلب متوازٍ مع ملخص صحة لا يحتوي أسرارًا."""
+    results = []
+    failed_sources = []
+    sources_ok = 0
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = {pool.submit(_fetch_source_result, s): s for s in sources}
+        for future in as_completed(futures):
+            source = futures[future]
+            try:
+                items, ok = future.result(timeout=TIMEOUT + 5)
+            except Exception as exc:  # noqa: BLE001
+                log.error("مهلة/خطأ مصدر %s: %s", source.get("name"), exc)
+                items, ok = [], False
+            if ok:
+                sources_ok += 1
+                results.extend(items)
+            else:
+                failed_sources.append(str(source.get("name") or "مصدر بلا اسم"))
+    health = {
+        "sources_total": len(sources),
+        "sources_ok": sources_ok,
+        "sources_failed": len(failed_sources),
+        "failed_sources": sorted(failed_sources),
+        "items_fetched": len(results),
+    }
+    return results, health
 
 
 def fetch_all(sources: list, max_workers: int = 10) -> list:
-    """جلب متوازٍ لكل المصادر مع مهلة لكل مصدر عبر مهلة الشبكة نفسها."""
-    results = []
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {pool.submit(fetch_source, s): s for s in sources}
-        for future in as_completed(futures):
-            try:
-                results.extend(future.result(timeout=TIMEOUT + 5))
-            except Exception as exc:  # noqa: BLE001
-                log.error("مهلة/خطأ مصدر %s: %s", futures[future].get("name"), exc)
-    return results
+    """توافق خلفي لمن يحتاج العناصر فقط دون ملخص الصحة."""
+    return fetch_all_with_health(sources, max_workers=max_workers)[0]
+
+
+def format_published_damascus(raw: str) -> str:
+    published = parse_published(raw)
+    if published is None:
+        return "غير محدد بدقة"
+    return published.astimezone(DAMASCUS_TZ).strftime(
+        "%Y-%m-%d %H:%M بتوقيت دمشق")
 
 
 def format_message(item: Item) -> str:
@@ -532,12 +828,45 @@ def format_message(item: Item) -> str:
         html.escape(item.title),
         "",
         f"المصدر: {html.escape(item.source)}",
+        f"نوع المصدر: {source_kind_label(item)}",
+        f"وقت النشر: {format_published_damascus(item.published)}",
+        "درجة التنفيذ: غير محددة بعد",
+        "حالة التحقق: رصد أولي للمراجعة، لا اعتماد للنشر",
+        "ليش اقتصادي: " + "؛ ".join(item.reasons),
+        f'🔗 <a href="{html.escape(item.link, quote=True)}">رابط الخبر</a>',
     ]
-    if item.published:
-        lines.append(f"الوقت: {html.escape(item.published)}")
-    lines.append("ليش اقتصادي: " + "؛ ".join(item.reasons))
-    lines.append(f'🔗 <a href="{html.escape(item.link, quote=True)}">رابط الخبر</a>')
     return "\n".join(lines)
+
+
+def emit_health_summary(summary: dict) -> None:
+    """ملخص صحة قابل للمراجعة في السجل وGitHub Step Summary.
+
+    لا يضمّن توكنات أو معرّفات وجهات؛ أسماء المصادر الفاشلة فقط.
+    """
+    log.info("HEALTH_SUMMARY %s", json.dumps(summary, ensure_ascii=False,
+                                              sort_keys=True))
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+    if not summary_path:
+        return
+    lines = [
+        "## صحة راصد الاقتصادية",
+        "",
+        f"- المصادر: {summary.get('sources_ok', 0)}/{summary.get('sources_total', 0)} ناجحة",
+        f"- العناصر المجلوبة: {summary.get('items_fetched', 0)}",
+        f"- المرشحات: {summary.get('candidates', 0)}",
+        f"- أُرسل: {summary.get('sent', 0)}؛ عُاين: {summary.get('previewed', 0)}",
+        f"- فشل إرسال: {summary.get('send_failures', 0)}",
+        f"- فشل حالة التسليم: {summary.get('delivery_state_failures', 0)}",
+        f"- مؤجل لسقف الدورة: {summary.get('deferred_by_cap', 0)}",
+    ]
+    failed = summary.get("failed_sources") or []
+    if failed:
+        lines.append("- مصادر فاشلة: " + "، ".join(failed))
+    try:
+        with open(summary_path, "a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    except OSError as exc:
+        log.error("تعذر كتابة ملخص الصحة: %s", exc)
 
 
 def send_telegram(text: str, token: str, chat_id: str) -> bool:
@@ -578,18 +907,67 @@ def load_sources() -> list:
     return [s for s in data["sources"] if s.get("enabled", True)]
 
 
+def _retry_within_window(item: Item, now: datetime) -> bool:
+    published = parse_published(item.published)
+    if published is None:
+        return False
+    age = now - published
+    return timedelta(minutes=-20) <= age <= timedelta(
+        minutes=RETRY_MAX_AGE_MINUTES)
+
+
 def run(dry_run: bool, min_score: int, limit_per_source: int,
         max_age_minutes: int = 40, max_per_run: int = 15) -> int:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
+    summary = {
+        "sources_total": 0, "sources_ok": 0, "sources_failed": 0,
+        "failed_sources": [], "items_fetched": 0, "candidates": 0,
+        "sent": 0, "previewed": 0, "send_failures": 0,
+        "delivery_state_failures": 0, "deferred_by_cap": 0,
+        "duplicates_skipped": 0, "old_skipped": 0,
+        "non_economic_skipped": 0, "dry_run": dry_run,
+    }
     if not dry_run and (not token or not chat_id):
         log.error("ضع TELEGRAM_BOT_TOKEN وTELEGRAM_CHAT_ID في البيئة، أو شغّل --dry-run")
+        summary["error"] = "missing_telegram_environment"
+        emit_health_summary(summary)
         return 2
+
+    turso_configured = bool(os.environ.get("TURSO_DATABASE_URL")
+                            and os.environ.get("TURSO_AUTH_TOKEN"))
     db = open_seen_db(dry_run)
+    if turso_configured and not dry_run and not isinstance(db, TursoSeenDB):
+        # الرجوع الصامت للمحلي قد يكرر إرسالًا سابقًا؛ الفشل الواضح أسلم.
+        log.error("Turso مهيأ لكن الاتصال به فشل؛ أُوقف الرصد بدل الرجوع الصامت للمحلي")
+        summary["error"] = "turso_configured_but_unavailable"
+        emit_health_summary(summary)
+        return 1
+
     now = datetime.now(timezone.utc)
+    sources = load_sources()
+    fetched, health = fetch_all_with_health(sources)
+    summary.update(health)
+    state_failures = 0
+    pending = []
+    if not dry_run:
+        try:
+            pending = db.pending_retries()
+        except Exception as exc:  # noqa: BLE001
+            log.error("فشل تحميل إعادة محاولات التسليم (%s)", exc)
+            state_failures += 1
+    summary["pending_retries"] = len(pending)
+    all_sources_failed = not sources or health["sources_ok"] == 0
+    if all_sources_failed:
+        log.error("فشلت كل المصادر أو لا توجد مصادر مفعّلة")
+        summary["error"] = "all_sources_failed"
+        if not pending:
+            summary["delivery_state_failures"] = state_failures
+            emit_health_summary(summary)
+            return 1
+
     candidates = []
     skipped_dup = skipped_non_econ = skipped_old = 0
-    fetched = fetch_all(load_sources())
     # حد لكل مصدر بعد الجلب المتوازي
     per_source = {}
     limited = []
@@ -597,67 +975,99 @@ def run(dry_run: bool, min_score: int, limit_per_source: int,
         per_source[item.source] = per_source.get(item.source, 0) + 1
         if per_source[item.source] <= limit_per_source:
             limited.append(item)
+    # أعد محاولة الفاشل/العالق حتى لو اختفى من خلاصة المصدر.
+    limited_links = {item.link for item in limited}
+    limited.extend(item for item in pending if item.link not in limited_links)
+
     for item in limited:
-        if True:
-            classify(item)
-            if is_protocol_only(item):
-                skipped_non_econ += 1
-                continue
-            if not is_economic(item, min_score):
-                skipped_non_econ += 1
-                continue
-            if not passes_freshness(item, db, now, max_age_minutes):
-                skipped_old += 1
-                continue
-            try:
-                duplicate = db.is_duplicate(item)
-            except Exception as exc:  # noqa: BLE001
-                log.error("فشل فحص التكرار (%s)، رجوع للمحلي", exc)
-                db = SeenDB(DB_FILE)
-                # الرجوع للمحلي يلغي إعفاء fresh_exempt: يُعاد فحص الحداثة
-                if not passes_freshness(item, db, now, max_age_minutes):
-                    skipped_old += 1
-                    continue
-                duplicate = db.is_duplicate(item)
-            if duplicate:
-                skipped_dup += 1
-                continue
-            candidates.append(item)
-    # الأعلى أولوية ودرجة أولًا، وسقف لكل دورة حتى لا تُغرق القناة دفعة واحدة
-    rank = {"عاجل": 2, "عالية": 1, "عادي": 0}
-    candidates.sort(key=lambda i: (rank.get(i.priority, 0), i.score), reverse=True)
-    sent = 0
-    for item in candidates[:max_per_run]:
+        classify(item)
+        if is_protocol_only(item) or not is_economic(item, min_score):
+            skipped_non_econ += 1
+            continue
         try:
-            if db.is_duplicate(item):  # تكرار داخل الدورة نفسها بين المصادر
-                skipped_dup += 1
-                continue
-            # حجز ذرّي قبل الإرسال عند Turso؛ المحلي يعلّم بعد الإرسال
-            if isinstance(db, TursoSeenDB) and not db.claim(item):
-                skipped_dup += 1
-                continue
-        except Exception as exc:  # noqa: BLE001 - فشل Turso لا يعطّل البوت
-            log.error("فشل منع التكرار الدائم (%s)، رجوع للمحلي", exc)
-            db = SeenDB(DB_FILE)
-            if not passes_freshness(item, db, now, max_age_minutes):
-                skipped_old += 1
-                continue
+            is_retry = db.is_retry(item)
+        except Exception as exc:  # noqa: BLE001
+            log.error("فشل قراءة حالة التسليم (%s)؛ تُرك الخبر دون إرسال", exc)
+            state_failures += 1
+            continue
+        fresh = passes_freshness(item, db, now, max_age_minutes)
+        if not fresh and not (is_retry and _retry_within_window(item, now)):
+            skipped_old += 1
+            continue
+        try:
+            duplicate = db.is_duplicate(item)
+        except Exception as exc:  # noqa: BLE001
+            log.error("فشل فحص التكرار (%s)؛ تُرك الخبر دون إرسال", exc)
+            state_failures += 1
+            continue
+        if duplicate:
+            skipped_dup += 1
+            continue
+        candidates.append((item, is_retry))
+
+    # إعادة المحاولات أولًا حتى لا تضيع، ثم الأعلى أولوية ودرجة.
+    rank = {"عاجل": 2, "عالية": 1, "عادي": 0}
+    candidates.sort(
+        key=lambda pair: (pair[1], rank.get(pair[0].priority, 0), pair[0].score),
+        reverse=True)
+    summary["candidates"] = len(candidates)
+    summary["deferred_by_cap"] = max(0, len(candidates) - max_per_run)
+
+    sent = previewed = send_failures = attempted = 0
+    for item, _is_retry in candidates[:max_per_run]:
+        message = format_message(item)
+        if dry_run:
+            # المعاينة لا تحجز ولا تعلّم، حتى لا تحجب إرسالًا حقيقيًا لاحقًا.
+            print(message)
+            print("-" * 60)
+            previewed += 1
+            continue
+        try:
             if db.is_duplicate(item):
                 skipped_dup += 1
                 continue
-        message = format_message(item)
-        if dry_run:
-            print(message)
-            print("-" * 60)
-            db.mark(item)
+            if not db.claim(item):
+                skipped_dup += 1
+                continue
+        except Exception as exc:  # noqa: BLE001
+            log.error("فشل حجز حالة التسليم (%s)؛ لم يُرسل الخبر", exc)
+            state_failures += 1
+            continue
+
+        delivered = _paced_send(message, token, chat_id, attempted)
+        attempted += 1
+        if delivered:
             sent += 1
-        elif _paced_send(message, token, chat_id, sent):
-            if not isinstance(db, TursoSeenDB):
-                db.mark(item)
-            sent += 1
-    log.info("انتهى: أُرسل/طُبع %d، مكرر %d، قديم/بلا تاريخ صالح %d، غير اقتصادي %d",
-             sent, skipped_dup, skipped_old, skipped_non_econ)
-    return 0
+            try:
+                db.mark_sent(item)
+            except Exception as exc:  # noqa: BLE001
+                # وصلت الرسالة لكن تأكيد الحالة فشل؛ قد يعاد بعد مهلة
+                # الحجز، لذا يجب أن يظهر التشغيل كفاشل لا ناجح صامت.
+                log.error("أُرسل الخبر وفشل تأكيد حالة sent (%s)", exc)
+                state_failures += 1
+        else:
+            send_failures += 1
+            try:
+                db.mark_failed(item)
+            except Exception as exc:  # noqa: BLE001
+                log.error("فشل الإرسال وفشل تسجيل حالة failed (%s)", exc)
+                state_failures += 1
+
+    summary.update({
+        "sent": sent,
+        "previewed": previewed,
+        "send_failures": send_failures,
+        "delivery_state_failures": state_failures,
+        "duplicates_skipped": skipped_dup,
+        "old_skipped": skipped_old,
+        "non_economic_skipped": skipped_non_econ,
+    })
+    emit_health_summary(summary)
+    log.info("انتهى: أُرسل %d، عُاين %d، فشل إرسال %d، مكرر %d، "
+             "قديم/بلا تاريخ صالح %d، غير اقتصادي %d",
+             sent, previewed, send_failures, skipped_dup, skipped_old,
+             skipped_non_econ)
+    return 1 if send_failures or state_failures or all_sources_failed else 0
 
 
 def main() -> int:

@@ -5,11 +5,15 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 
-from bot import Item, SeenDB, classify, is_economic, is_fresh, parse_published
+from bot import (Item, SeenDB, classify, format_message, is_economic,
+                 is_fresh, parse_published)
 
 
-def make(title, link="https://example.com/1", tier=1, summary=""):
-    return classify(Item(title=title, link=link, source="اختبار", tier=tier, summary=summary))
+def make(title, link="https://example.com/1", tier=1, summary="",
+         official=False, source_kind=""):
+    return classify(Item(
+        title=title, link=link, source="اختبار", tier=tier, summary=summary,
+        official=official, source_kind=source_kind))
 
 
 class ClassifyTest(unittest.TestCase):
@@ -30,6 +34,37 @@ class ClassifyTest(unittest.TestCase):
     def test_english_economic(self):
         item = make("Oil prices rise as Syria central bank signals interest rate cut", tier=2)
         self.assertTrue(is_economic(item))
+
+    def test_official_non_economic_rejected_without_bonus(self):
+        item = make("بيان صادر عن الوزارة بشأن اجتماع إداري وزيارة رسمية",
+                    official=True)
+        self.assertEqual(item.economic_score, 0)
+        self.assertEqual(item.score, 0)
+        self.assertNotIn("مصدر رسمي", item.reasons)
+        self.assertFalse(is_economic(item))
+
+    def test_official_economic_passes(self):
+        item = make("الوزارة تعلن مناقصة لتوريد القمح ورفع الصادرات",
+                    official=True)
+        self.assertGreater(item.economic_score, 0)
+        self.assertIn("مصدر رسمي", item.reasons)
+        self.assertTrue(is_economic(item))
+
+    def test_journalistic_economic_passes(self):
+        item = make("ارتفاع أسعار الخبز والمحروقات في أسواق دمشق",
+                    official=False)
+        self.assertGreater(item.economic_score, 0)
+        self.assertTrue(is_economic(item))
+        self.assertIn("نوع المصدر: صحفي (غير رسمي)", format_message(item))
+
+    def test_message_uses_damascus_time_and_unknown_execution(self):
+        item = make("المصرف المركزي يحدد سعر صرف الليرة أمام الدولار",
+                    official=True)
+        item.published = "2026-12-19T04:30:00+00:00"
+        message = format_message(item)
+        self.assertIn("نوع المصدر: رسمي", message)
+        self.assertIn("وقت النشر: 2026-12-19 07:30 بتوقيت دمشق", message)
+        self.assertIn("درجة التنفيذ: غير محددة بعد", message)
 
 
 class DedupTest(unittest.TestCase):
@@ -141,8 +176,10 @@ class TelegramSourceTest(unittest.TestCase):
 class ParallelFetchTest(unittest.TestCase):
     def test_failing_source_isolated(self):
         bad = {"name": "معطوب", "type": "rss", "url": "https://invalid.invalid/feed"}
-        self.assertEqual(fetch_source(bad), [])
-        self.assertEqual(fetch_all([bad, dict(bad, name="معطوب2")]), [])
+        with mock.patch("bot.urllib.request.urlopen",
+                        side_effect=OSError("offline test double")):
+            self.assertEqual(fetch_source(bad), [])
+            self.assertEqual(fetch_all([bad, dict(bad, name="معطوب2")]), [])
 
 
 import io
@@ -154,10 +191,19 @@ from bot import TursoSeenDB, open_seen_db
 
 
 class FakeTurso:
-    """محاكاة pipeline API: جدول seen في الذاكرة."""
+    """محاكاة pipeline API وحالات claimed/sent/failed في الذاكرة."""
     def __init__(self):
         self.rows = {}
         self.fail = False
+
+    @staticmethod
+    def _result(rows=None, affected=0):
+        return {"cols": [], "rows": rows or [],
+                "affected_row_count": affected}
+
+    @staticmethod
+    def _cells(values):
+        return [{"type": "text", "value": value or ""} for value in values]
 
     def __call__(self, req, timeout=None):
         if self.fail:
@@ -165,19 +211,63 @@ class FakeTurso:
         payload = _json.loads(req.data)
         stmt = payload["requests"][0]["stmt"]
         sql, args = stmt["sql"], [a["value"] for a in stmt.get("args", [])]
-        if sql.startswith("CREATE TABLE"):
-            result = {"cols": [], "rows": [], "affected_row_count": 0}
-        elif sql.startswith("INSERT OR IGNORE"):
-            if args[0] in self.rows:
-                result = {"cols": [], "rows": [], "affected_row_count": 0}
+        if sql.startswith(("CREATE TABLE", "ALTER TABLE")):
+            result = self._result()
+        elif sql.startswith("INSERT INTO seen") and "'claimed'" in sql:
+            link_hash, title, link, seen_at, claimed_at, payload, cutoff = args
+            row = self.rows.get(link_hash)
+            can_claim = (
+                row is None or row["status"] == "failed" or
+                (row["status"] == "claimed" and
+                 (not row["claimed_at"] or row["claimed_at"] <= cutoff)))
+            if not can_claim:
+                result = self._result(affected=0)
             else:
-                self.rows[args[0]] = args
-                result = {"cols": [], "rows": [], "affected_row_count": 1}
-        elif sql.startswith("SELECT"):
-            result = {"cols": [{"name": "title_norm"}],
-                      "rows": [[{"type": "text", "value": r[1]}]
-                               for r in self.rows.values()],
-                      "affected_row_count": 0}
+                attempts = 1 if row is None else row["attempts"] + 1
+                self.rows[link_hash] = {
+                    "title_norm": title, "link": link, "seen_at": seen_at,
+                    "status": "claimed", "claimed_at": claimed_at,
+                    "sent_at": None, "attempts": attempts, "last_error": None,
+                    "payload": payload,
+                }
+                result = self._result(affected=1)
+        elif sql.startswith("INSERT INTO seen") and "'sent'" in sql:
+            link_hash, title, link, seen_at, sent_at, payload = args
+            row = self.rows.get(link_hash, {"attempts": 1})
+            row.update({
+                "title_norm": title, "link": link, "seen_at": seen_at,
+                "status": "sent", "sent_at": sent_at, "last_error": None,
+                "payload": payload,
+            })
+            row.setdefault("claimed_at", None)
+            self.rows[link_hash] = row
+            result = self._result(affected=1)
+        elif sql.startswith("INSERT INTO seen") and "'failed'" in sql:
+            link_hash, title, link, seen_at, claimed_at, error, payload = args
+            row = self.rows.get(link_hash, {"attempts": 1})
+            row.update({
+                "title_norm": title, "link": link, "seen_at": seen_at,
+                "status": "failed", "claimed_at": claimed_at,
+                "sent_at": None, "last_error": error, "payload": payload,
+            })
+            self.rows[link_hash] = row
+            result = self._result(affected=1)
+        elif sql.startswith("SELECT status, claimed_at"):
+            row = self.rows.get(args[0])
+            rows = ([self._cells([row["status"], row["claimed_at"]])]
+                    if row else [])
+            result = self._result(rows=rows)
+        elif sql.startswith("SELECT payload, status, claimed_at"):
+            rows = [self._cells([row.get("payload"), row["status"],
+                                 row["claimed_at"]])
+                    for row in self.rows.values()
+                    if row["status"] in ("failed", "claimed")]
+            result = self._result(rows=rows)
+        elif sql.startswith("SELECT link_hash, title_norm, status, claimed_at"):
+            rows = [self._cells([link_hash, row["title_norm"], row["status"],
+                                 row["claimed_at"]])
+                    for link_hash, row in self.rows.items()]
+            result = self._result(rows=rows)
         else:
             raise AssertionError(sql)
         body = _json.dumps({"results": [
@@ -203,6 +293,30 @@ class TursoTest(unittest.TestCase):
         other = make("المصرف المركزي يحدّد سعر صرف الليرة السورية اليوم",
                      "https://example.com/b")
         self.assertTrue(self.db.is_duplicate(other))
+
+    def test_failed_delivery_can_be_retried_then_sent_blocks(self):
+        item = make("ارتفاع سعر الدولار في دمشق", "https://example.com/retry")
+        self.assertTrue(self.db.claim(item))
+        self.db.mark_failed(item)
+        self.assertEqual(self.db.delivery_status(item), "failed")
+        self.assertTrue(self.db.is_retry(item))
+        self.assertFalse(self.db.is_duplicate(item))
+        self.assertEqual([pending.link for pending in self.db.pending_retries()],
+                         [item.link])
+        self.assertTrue(self.db.claim(item))
+        self.db.mark_sent(item)
+        self.assertEqual(self.db.delivery_status(item), "sent")
+        self.assertTrue(self.db.is_duplicate(item))
+        self.assertFalse(self.db.claim(item))
+
+    def test_stale_claim_can_be_recovered(self):
+        item = make("ارتفاع سعر الدولار في دمشق", "https://example.com/stale")
+        self.assertTrue(self.db.claim(item))
+        row = next(iter(self.fake.rows.values()))
+        row["claimed_at"] = "2026-01-01T00:00:00+00:00"
+        self.assertTrue(self.db.is_retry(item))
+        self.assertFalse(self.db.is_duplicate(item))
+        self.assertTrue(self.db.claim(item))
 
     def test_fallback_when_env_missing(self):
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -239,7 +353,7 @@ class RequireEconomicTest(unittest.TestCase):
             "ترأس السيد الرئيس اجتماع المجلس الأعلى للتنمية الاقتصادية "
             "لمناقشة الاستثمار والطاقة والصناعة")
         self.assertTrue(is_economic(item))
-        self.assertIn("جهة رسمية ذات صلة اقتصادية", item.reasons)
+        self.assertIn("مصدر رسمي", item.reasons)
 
     def test_tender_announcement_passes(self):
         item = classify(Item(
@@ -250,11 +364,12 @@ class RequireEconomicTest(unittest.TestCase):
             official=True, require_economic=True))
         self.assertTrue(is_economic(item))
 
-    def test_official_without_flag_keeps_bonus(self):
+    def test_official_without_flag_still_requires_economic_content(self):
         item = classify(Item(
             title="بيان صادر عن الوزارة", link="https://t.me/x/2",
             source="وزارة", tier=1, official=True))
-        self.assertTrue(is_economic(item))
+        self.assertEqual(item.economic_score, 0)
+        self.assertFalse(is_economic(item))
 
 
 SSF_HTML = """
@@ -404,3 +519,80 @@ class SyriaRelevanceTest(unittest.TestCase):
             tier=1, official=True))
         self.assertTrue(has_syria_relevance(item))
         self.assertTrue(is_economic(item))
+
+
+from bot import run
+
+
+class RunHealthTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = SeenDB(Path(self.tmp.name) / "seen.db")
+        self.env = {
+            "TELEGRAM_BOT_TOKEN": "test-token",
+            "TELEGRAM_CHAT_ID": "test-chat",
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def health(self, ok=1, failed=0):
+        return {
+            "sources_total": ok + failed,
+            "sources_ok": ok,
+            "sources_failed": failed,
+            "failed_sources": ["معطوب"] if failed else [],
+            "items_fetched": 1 if ok else 0,
+        }
+
+    def fresh_item(self, hours_ago=0):
+        item = make("ارتفاع أسعار الخبز والمحروقات في أسواق دمشق",
+                    "https://example.com/run-health")
+        item.published = (
+            datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+        ).isoformat()
+        return item
+
+    def test_all_sources_failed_returns_failure(self):
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch("bot.load_sources", return_value=[{"name": "معطوب"}]), \
+                mock.patch("bot.fetch_all_with_health",
+                           return_value=([], self.health(ok=0, failed=1))), \
+                mock.patch("bot.open_seen_db", return_value=self.db):
+            self.assertEqual(run(False, 3, 20), 1)
+
+    def test_send_failure_is_failed_state_and_retry_bypasses_freshness(self):
+        item = self.fresh_item()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch("bot.load_sources", return_value=[{"name": "مصدر"}]), \
+                mock.patch("bot.fetch_all_with_health",
+                           return_value=([item], self.health())), \
+                mock.patch("bot.open_seen_db", return_value=self.db), \
+                mock.patch("bot._paced_send", return_value=False):
+            self.assertEqual(run(False, 3, 20), 1)
+        self.assertEqual(self.db.delivery_status(item), "failed")
+
+        # بعد ساعتين كان حارس الحداثة سيحجبه، لكن failed يبقى مؤهلًا
+        # لإعادة المحاولة ضمن نافذة 24 ساعة.
+        item.published = (
+            datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        # المصدر لم يعد يعيد الخبر؛ payload المحفوظ يكفي لإعادة المحاولة.
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch("bot.load_sources", return_value=[{"name": "مصدر"}]), \
+                mock.patch("bot.fetch_all_with_health",
+                           return_value=([], self.health())), \
+                mock.patch("bot.open_seen_db", return_value=self.db), \
+                mock.patch("bot._paced_send", return_value=True) as send:
+            self.assertEqual(run(False, 3, 20), 0)
+            send.assert_called_once()
+        self.assertEqual(self.db.delivery_status(item), "sent")
+
+    def test_dry_run_does_not_mark_delivery_state(self):
+        item = self.fresh_item()
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch("bot.load_sources", return_value=[{"name": "مصدر"}]), \
+                mock.patch("bot.fetch_all_with_health",
+                           return_value=([item], self.health())), \
+                mock.patch("bot.open_seen_db", return_value=self.db):
+            self.assertEqual(run(True, 3, 20), 0)
+        self.assertIsNone(self.db.delivery_status(item))

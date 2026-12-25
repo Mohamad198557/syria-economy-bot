@@ -453,6 +453,7 @@
   },
   {
    "name": "جسور للدراسات",
+   "source_kind": "other",
    "url": "https://t.me/s/jusoorstudies",
    "type": "telegram",
    "tier": 1,
@@ -489,6 +490,7 @@
   },
   {
    "name": "نقابة المهندسين — فرع اللاذقية",
+   "source_kind": "other",
    "url": "https://les.org.sy/feed/",
    "type": "rss",
    "tier": 1,
